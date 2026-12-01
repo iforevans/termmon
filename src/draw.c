@@ -11,6 +11,18 @@
 #define BUF 1024
 #define MAX_PARTS 5
 #define GPU_TWO_COL_MIN 84
+#define GPU_MINI_BAR 10 /* blocks in the compact per-GPU inline bars */
+
+/* Codepoints in [a, b) (b must be inside a). */
+static int u8_span(const char *a, const char *b)
+{
+    int n = 0;
+    for (const unsigned char *p = (const unsigned char *)a; p < (const unsigned char *)b;
+         p++)
+        if ((*p & 0xC0) != 0x80)
+            n++;
+    return n;
+}
 
 typedef struct {
     SysData sys;
@@ -438,11 +450,25 @@ static void core_cell(int core_id, double core_pct, int width,
         if (width < (int)strlen(label) + MIN_BAR_WIDTH + (int)strlen(pct_text))
             pct_text[0] = '\0';
     }
+    int micro = 0;
+    if (width < (int)strlen(label) + MIN_BAR_WIDTH) {
+        /* Last-resort micro cell: bare integer percentage, no label and no
+         * bar — lets a wide-but-short terminal pack every core into a
+         * couple of rows instead of clipping the grid into an empty box. */
+        micro = 1;
+        label[0] = '\0';
+        snprintf(pct_text, sizeof pct_text,
+                 width >= 4 ? " %2.0f%%" : "%2.0f%%", core_pct);
+    }
 
-    int bar_w = width - (int)strlen(label) - (int)strlen(pct_text);
-    if (bar_w < 1)
-        bar_w = 1;
-    int filled = bar_filled(core_pct, bar_w);
+    int bar_w = 0;
+    int filled = 0;
+    if (!micro) {
+        bar_w = width - (int)strlen(label) - (int)strlen(pct_text);
+        if (bar_w < 1)
+            bar_w = 1;
+        filled = bar_filled(core_pct, bar_w);
+    }
     bar_string(bar, sizeof bar, filled, bar_w);
     snprintf(text, cap, "%.63s%s%.7s", label, bar, pct_text);
     u8_fit(text, cap, text, width);
@@ -454,6 +480,7 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
                             const Snapshot *snap, int bw, int gap)
 {
     int right_edge = x + bw;
+    int border_x = x + bw - 1;
     const SysData *s = &snap->sys;
     int core_count = s->core_count > MAX_CORES ? MAX_CORES : s->core_count;
     double cpu_pct = s->cpu_usage;
@@ -462,6 +489,32 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
 
     box_header(scr, y, x, bw, right_edge);
     y += 1;
+
+    /* Decide the displayed set BEFORE the title: count the rows every core
+     * needs at the slimmest cell tier. If they do not all fit, the box
+     * degrades to ONE overall-usage bar row instead of a partial grid — on
+     * a short terminal a truncated grid reads as broken ("where are the
+     * other cores?"), while a single honest bar answers the only question
+     * the tight space can afford. */
+    int avail_rows = (height - 3) - (y + 2); /* title + rule */
+    if (avail_rows < 0)
+        avail_rows = 0;
+    int content_width = bw - 4;
+    int gap_width = 2;
+    int pct_len = (int)strlen(" 100.0%");
+    char probe[64];
+    snprintf(probe, sizeof probe, "Core %d:",
+             core_count - 1 > 0 ? core_count - 1 : 0);
+    int label_width = (int)strlen(probe) + 1;
+
+    /* A cell needs label + a usable bar + percentage. Pack cores into as many
+     * columns as the width allows; when the current columns' rows would not
+     * fit the height we were given, add (shorter) columns so no core row is
+     * ever clipped out of existence — see cpu_core_columns(). */
+    int n_cols = cpu_core_columns(content_width, label_width, pct_len,
+                                  gap_width, core_count, avail_rows);
+    int rows = (core_count + n_cols - 1) / n_cols;
+    int summary = core_count > 0 && rows > avail_rows;
 
     if (s->has_temp)
         snprintf(title, sizeof title,
@@ -483,22 +536,27 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
     box_rule(scr, y, x, bw, right_edge);
     y += 1;
 
-    int content_width = bw - 4;
-    int gap_width = 2;
-    char probe[64];
-    snprintf(probe, sizeof probe, "Core %d:", core_count - 1 > 0 ? core_count - 1 : 0);
-    int label_width = (int)strlen(probe) + 1;
-    int pct_len = (int)strlen(" 100.0%");
+    if (summary) {
+        /* One honest row: overall usage bar + percentage. The box title
+         * already carries temp/load, so nothing else goes here and the bar
+         * gets the whole remaining width. */
+        if (y < height - 3) {
+            char pct_info[32];
+            snprintf(pct_info, sizeof pct_info, " %5.1f%%", cpu_pct);
+            int bar_w = bar_width(bw, 0, 7 + (int)strlen(pct_info) + 1);
+            blank_row(scr, y, x, bw, right_edge);
+            safe_addstr(scr, y, x, "│ CPU:", 0, right_edge);
+            draw_bar(scr, y, x + 7, cpu_pct, bar_w, COLOR_CPU, border_x);
+            safe_addstr(scr, y, x + 7 + bar_w, pct_info, 0, border_x);
+            safe_addstr(scr, y, border_x, "│", 0, right_edge);
+            y += 1;
+        }
+        box_footer(scr, y, x, bw, right_edge);
+        y += gap;
+        (void)app;
+        return y;
+    }
 
-    /* A cell needs label + a usable bar + percentage. Pack cores into as many
-     * columns as the width allows; when the current columns' rows would not
-     * fit the height we were given, add (shorter) columns so no core row is
-     * ever clipped out of existence — see cpu_core_columns(). */
-    int avail_rows = (height - 3) - y;
-    int n_cols = cpu_core_columns(content_width, label_width, pct_len,
-                                  gap_width, core_count, avail_rows);
-
-    int rows = (core_count + n_cols - 1) / n_cols;
     int col_w[MAX_CORE_COLS], col_x[MAX_CORE_COLS];
     int rem = content_width - gap_width * (n_cols - 1);
     for (int c = 0; c < n_cols; c++)
@@ -577,10 +635,15 @@ static const char *gpu_no_data_message(void)
 }
 
 static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
-                            const Snapshot *snap, int bw, int gap)
+                            const Snapshot *snap, int bw, int gap,
+                            int compact)
 {
     int right_edge = x + bw;
     int border_x = x + bw - 1;
+    /* Inline mini-bar length for compact lines: on tight boxes a 10-block
+     * bar plus the GPU name would not fit at all and the drop loop would
+     * kill the whole Util segment, so shrink the bar before that happens. */
+    const int mini = compact ? (bw - 3 >= 50 ? GPU_MINI_BAR : 6) : 0;
     char line[BUF];
 
     box_header(scr, y, x, bw, right_edge);
@@ -605,8 +668,11 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
             if (y >= height - 2)
                 break;
 
-            /* Row 1: name | Util | Temp | Power, dropping segments to fit */
-            char segs[4][160];
+            /* Row 1: name | Util | Temp | Power, dropping segments to fit.
+             * In compact mode VRAM joins this row and the bar row below is
+             * skipped: one line per GPU keeps both cards visible when the
+             * terminal is too short for the full two-row treatment. */
+            char segs[5][160];
             int nsegs = 0;
             if (gpu->is_uma) {
                 if (gpu->gpu_cores > 0)
@@ -618,7 +684,26 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                 snprintf(segs[nsegs++], 160, "GPU %s: %s", gpu->idx,
                          gpu->name);
             }
-            snprintf(segs[nsegs++], 160, "Util: %.1f%%", gpu->gpu_util);
+            if (compact) {
+                /* Compact lines carry an inline mini bar so the single row
+                 * keeps a visual gauge, not just a number. On tight boxes a
+                 * 10-block bar plus the name would not fit at all and the
+                 * drop loop would kill the whole Util segment, so shrink the
+                 * bar before that happens. */
+                char mbar[4 * GPU_MINI_BAR + 1];
+                bar_string(mbar, sizeof mbar,
+                           bar_filled(gpu->gpu_util, mini), mini);
+                snprintf(segs[nsegs++], 160, "Util: %s %5.1f%%", mbar,
+                         gpu->gpu_util);
+                if (!gpu->is_uma && gpu->mem_total > 0) {
+                    double mp = gpu->mem_used / gpu->mem_total * 100.0;
+                    bar_string(mbar, sizeof mbar, bar_filled(mp, mini), mini);
+                    snprintf(segs[nsegs++], 160, "VRAM: %s %.1f/%.1fG", mbar,
+                             gpu->mem_used / 1024.0, gpu->mem_total / 1024.0);
+                }
+            } else {
+                snprintf(segs[nsegs++], 160, "Util: %.1f%%", gpu->gpu_util);
+            }
             if (gpu->temp > 0)
                 snprintf(segs[nsegs++], 160, "Temp: %.0f°C", gpu->temp);
             if (gpu->power > 0)
@@ -646,9 +731,36 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
             snprintf(line, sizeof line, "│ %s", header);
             safe_addstr(scr, y, x, line, 0, border_x);
             safe_addstr(scr, y, border_x, "│", 0, right_edge);
+            if (compact) {
+                /* Recolor the inline mini bars (util in the CPU color, VRAM
+                 * in the VRAM color) like the full-size bars are. */
+                const char *up = strstr(header, "Util: ");
+                if (up) {
+                    int f = bar_filled(gpu->gpu_util, mini);
+                    if (f > 0) {
+                        char blocks[BUF];
+                        filled_blocks(blocks, sizeof blocks, f);
+                        safe_addstr(scr, y,
+                                    x + 2 + u8_span(header, up) + 6, blocks,
+                                    COLOR_PAIR(COLOR_CPU) | A_BOLD, border_x);
+                    }
+                }
+                const char *vp = strstr(header, "VRAM: ");
+                if (vp && !gpu->is_uma && gpu->mem_total > 0) {
+                    double mp = gpu->mem_used / gpu->mem_total * 100.0;
+                    int f = bar_filled(mp, mini);
+                    if (f > 0) {
+                        char blocks[BUF];
+                        filled_blocks(blocks, sizeof blocks, f);
+                        safe_addstr(scr, y,
+                                    x + 2 + u8_span(header, vp) + 6, blocks,
+                                    COLOR_PAIR(COLOR_VRAM) | A_BOLD, border_x);
+                    }
+                }
+            }
             y += 1;
-            if (y >= height - 2)
-                break;
+            if (compact || y >= height - 2)
+                continue;
 
             /* Row 2: Util bar (left) | VRAM or UMA info (right, when wide) */
             char util_info[32];
@@ -742,7 +854,7 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                 }
             }
 
-            if (y < height - 2 && atoi(gpu->idx) < snap->n_gpus - 1) {
+            if (!compact && y < height - 2 && atoi(gpu->idx) < snap->n_gpus - 1) {
                 box_rule(scr, y, x, bw, right_edge);
                 y += 1;
             }
@@ -911,22 +1023,72 @@ void draw(App *app, WINDOW *scr)
      * every line and the process table silently degrades to just its header. */
     int want = snap.n_procs > 3 ? 3 : (snap.n_procs < 1 ? 1 : snap.n_procs);
     int proc_min = 7 + want; /* header+title+rule+colhdr+rule+rows+box footer + app footer */
-    /* What the GPU section needs to show every GPU in full: chrome + 2 rows
-     * per GPU + inter-GPU rules. The CPU core rows are the most expendable
-     * content on the screen, so they absorb the squeeze first. */
-    int gpu_need = snap.n_gpus > 0 ? 3 * snap.n_gpus + 3 : 6;
+    int n_gpus = snap.n_gpus;
+    /* Full GPU section: chrome 4 + per-GPU rows + inter-GPU rules. Below
+     * GPU_TWO_COL_MIN the Util and VRAM bars stack, so each GPU costs THREE
+     * rows there, not two — under-counting that was what crushed the process
+     * table at 50 cols. */
+    int gpu_full =
+        n_gpus > 0 ? 3 + n_gpus * ((bw >= GPU_TWO_COL_MIN) ? 3 : 4) : 6;
 
     /* Inter-section spacing: one blank row between boxes (gap 2) whenever
      * everything fits comfortably; on short terminals drop the blank rows
      * (gap 1) and hand the three reclaimed rows back to the budget.
      * 12 = title rows + memory section in full + the three blank rows. */
     int cpu_full = 4 + (snap.sys.core_count + 1) / 2; /* chrome + 2-col rows + footer */
-    int gap = height >= 12 + cpu_full + gpu_need + proc_min ? 2 : 1;
-    int save = 2 - gap;
+    int gap = height >= 12 + cpu_full + gpu_full + proc_min ? 2 : 1;
 
-    y = draw_memory_section(app, scr, y, x, height - 6 - gpu_need - proc_min + 3 * save, &snap, bw, gap);
-    y = draw_cpu_section(app, scr, y, x, height - gpu_need - proc_min + 2 * save, &snap, bw, gap);
-    y = draw_gpu_section(app, scr, y, x, height - proc_min + save, &snap, bw, gap);
+    /* Each section gets an ABSOLUTE bottom limit: everything up to the exact
+     * minimum needs of the sections below it. (The old scheme handed every
+     * section a fixed budget measured from the top of the screen, so a
+     * section that ended early — e.g. an empty CPU grid — stranded its slack
+     * and later sections clipped content even though free rows sat above
+     * them.) A section that ends early now hands its slack to the next one
+     * automatically, because the next one starts where the previous ended.
+     * The +2 paddings on cpu/gpu compensate their internal one-row
+     * conservatism so the limit really is the limit. */
+    int gpu_compact = 0;
+    int gpu_exact = gpu_full;
+    /* Rows the per-core grid needs at the slimmest cell tier, so the budget
+     * reserves a real grid when one can show EVERY core, and just the one
+     * summary bar row the CPU section falls back to otherwise. */
+    int cc = snap.sys.core_count > MAX_CORES ? MAX_CORES : snap.sys.core_count;
+    int probe_w = cc > 1 ? cc - 1 : 0;
+    char probe[64];
+    snprintf(probe, sizeof probe, "Core %d:", probe_w);
+    int cpu_content = 1;
+    if (cc > 0) {
+        int n_micro = cpu_core_columns(bw - 4, (int)strlen(probe) + 1, 7, 2,
+                                       cc, 1);
+        int grid_rows_min = (cc + n_micro - 1) / n_micro;
+        /* 2 rows only when a grid can actually show every core in 2;
+         * otherwise the section falls back to the 1-row summary bar. */
+        cpu_content = grid_rows_min <= 2 ? grid_rows_min : 1;
+    }
+    if (n_gpus > 0 && gap == 1 &&
+        height < 2 + 4 + 4 + cpu_content + gpu_full + proc_min) {
+        /* Too short for full GPU rows AND the CPU content: one line per GPU
+         * (name + util + VRAM merged, no separators) buys it back. */
+        gpu_compact = 1;
+        gpu_exact = 4 + n_gpus; /* chrome + one row per GPU, no rules */
+    }
+    while (cpu_content > 0 &&
+           2 + 4 + 4 + cpu_content + gpu_exact + proc_min > height)
+        cpu_content--;
+
+    int mem_h = height - gpu_exact - proc_min - 4 - cpu_content;
+    if (mem_h < 6)
+        mem_h = 6;
+    int cpu_h = height - gpu_exact - proc_min + 2;
+    int gpu_h = height - proc_min + 2;
+    if (cpu_h < 1)
+        cpu_h = 1;
+    if (gpu_h < 1)
+        gpu_h = 1;
+
+    y = draw_memory_section(app, scr, y, x, mem_h, &snap, bw, gap);
+    y = draw_cpu_section(app, scr, y, x, cpu_h, &snap, bw, gap);
+    y = draw_gpu_section(app, scr, y, x, gpu_h, &snap, bw, gap, gpu_compact);
     y = draw_gpu_processes_section(app, scr, y, x, height, &snap, bw, gap);
 
     char footer[256];

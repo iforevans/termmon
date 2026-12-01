@@ -7,17 +7,17 @@ Originally created to solve the problem of monitoring CPU/system RAM/swap and GP
 ## Features
 
 - **System Memory**: One stacked RAM bar with non-overlapping Used / Cache / Free segments (GB legend inline), so the ~90 GB hiding in buffers/file-cache is visible; Total + the kernel's Available shown separately, plus a swap bar
-- **CPU Usage**: Overall and per-core real-time utilization — cores pack into 1–8 columns sized by width AND height so every core stays visible (verified on a 2-socket 80-thread box)
+- **CPU Usage**: Overall and per-core real-time utilization — cores pack into up to 24 columns sized by width AND height (full cells, slim numbered cells, or bare percentages as space runs out) so every core stays visible (verified on a 2-socket 80-thread box); when even the tightest grid cannot fit, the box collapses to one honest overall-usage bar instead of showing half the cores
 - **CPU Temperature**: Package temperature (°C) via psutil sensor detection
 - **NVIDIA GPU Monitoring**: VRAM usage, GPU utilization, temperature, power draw
 - **GPU Process Tracking**: Top 5 active GPU compute processes (nvtop-style)
   - Shows PID, user, GPU memory, host memory, and command
   - Sorted by VRAM usage (descending)
 - **Color-coded progress bars**: Visual feedback for resource usage
-- **Fully responsive layout**: Reflows to any terminal size (nvtop-style) — resize freely, content never wraps or overwrites itself. Degrades gracefully from ultra-wide down to ~28 columns; on short terminals the GPU process table and VRAM bars are space-reserved and the CPU core rows absorb the squeeze
+- **Fully responsive layout**: Reflows to any terminal size (nvtop-style) — resize freely, content never wraps or overwrites itself. Degrades gracefully from ultra-wide down to ~28 columns; on short terminals each GPU condenses to a single line with inline util/VRAM mini bars and the CPU grid (or its summary bar) absorbs the squeeze while the process table stays intact
 - **Auto-refresh**: Updates every second by default — configurable at launch (`-i`/`--interval SECONDS`, 0.5–60) or interactively with `r`
 - **Native C port (Linux + macOS)**: small ELF/Mach-O binary against `ncurses` — no Python runtime needed. On Linux, verified to render **byte-identical** to the Python reference
-- **Python reference**: `termmon.py` stays in-tree as the golden reference renderer
+- **Python reference (frozen)**: `termmon.py` is the golden reference renderer, **frozen at v1.27.0** — all further development happens on the C port only
 
 ## Requirements
 
@@ -26,7 +26,8 @@ Originally created to solve the problem of monitoring CPU/system RAM/swap and GP
 - Linux: NVIDIA drivers with `nvidia-smi` (for GPU monitoring)
 - macOS: `macmon` (recommended) or `powermetrics` for GPU utilization/power
 
-### Python reference (Linux + macOS)
+### Python reference (Linux + macOS) — frozen at v1.27.0
+Kept only as the golden-test oracle; the C port under `src/` is the sole development target from v1.27.0 onwards.
 - Python 3.9+
 - `psutil` (`pip3 install psutil`)
 - Linux: NVIDIA drivers with `nvidia-smi` (for GPU monitoring)
@@ -52,7 +53,7 @@ termmon
 ```
 
 ```bash
-# Or run the Python reference directly
+# Or run the frozen Python reference (v1.27.0 oracle; dev happens in C)
 python3 termmon.py
 ```
 
@@ -76,184 +77,203 @@ Simply run `termmon` and watch your system resources in real-time.
 
 ## Display Layout
 
-The layout is **fully responsive** — it reflows to whatever size your terminal is, nvtop-style. All four mockups below are real rendered output.
+The layout is **fully responsive** — it reflows to whatever size your terminal is, nvtop-style. All five mockups below are real rendered output.
 
 At 80 columns, the RAM bar is stacked (Used/Cache/Free) with the legend inline, cores run in two columns, and Util/VRAM take their own rows:
 
 ```
- termmon 1.26.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
+  termmon 1.27.0 - System Monitor |          | q:quit r:rate h:help
 
- ┌────────────────────────────────────────────────────────────────────────────┐
- │ SYSTEM MEMORY                                                              │
- │────────────────────────────────────────────────────────────────────────────│
- │ Mem: ███████████████████ Used:  12.5 GB | Cache:   2.4 GB | Free:   0.5 GB │
- │ Total:   15.4 GB | Available:    2.9 GB                                    │
- │ Swap:████████████░░░░░░░░  2.7/ 4.3GB  62.5%                               │
- └────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────┐
+  │ SYSTEM MEMORY                                                              │
+  │────────────────────────────────────────────────────────────────────────────│
+  │ Mem: ███████████████████ Used:  12.5 GB | Cache:   2.4 GB | Free:   0.5 GB │
+  │ Total:   15.4 GB | Available:    2.9 GB                                    │
+  │ Swap:████████████░░░░░░░░  2.7/ 4.3GB  62.5%                               │
+  └────────────────────────────────────────────────────────────────────────────┘
 
- ┌────────────────────────────────────────────────────────────────────────────┐
- │ CPU: 16 Cores | Usage: 23.4% | Temp: 46°C                                  │
- │────────────────────────────────────────────────────────────────────────────│
- │ Core 0:  ░░░░░░░░░░░░░░░░░░░░   0.0%  Core 8:  ███████████░░░░░░░░░  56.0% │
- │ Core 1:  █░░░░░░░░░░░░░░░░░░░   7.0%  Core 9:  ████████████░░░░░░░░  63.0% │
- │ Core 2:  ██░░░░░░░░░░░░░░░░░░  14.0%  Core 10: ██████████████░░░░░░  70.0% │
- │ Core 3:  ████░░░░░░░░░░░░░░░░  21.0%  Core 11: ███████████████░░░░░  77.0% │
- │ Core 4:  █████░░░░░░░░░░░░░░░  28.0%  Core 12: ████████████████░░░░  84.0% │
- │ Core 5:  ███████░░░░░░░░░░░░░  35.0%  Core 13: ██████████████████░░  91.0% │
- │ Core 6:  ████████░░░░░░░░░░░░  42.0%  Core 14: ███████████████████░  98.0% │
- │ Core 7:  █████████░░░░░░░░░░░  49.0%  Core 15: █░░░░░░░░░░░░░░░░░░░   5.0% │
- └────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────┐
+  │ CPU: 16 Cores | Usage: 23.4% | Temp: 46°C                                  │
+  │────────────────────────────────────────────────────────────────────────────│
+  │ Core 0:  ░░░░░░░░░░░░░░░░░░░░   0.0%  Core 8:  ███████████░░░░░░░░░  56.0% │
+  │ Core 1:  █░░░░░░░░░░░░░░░░░░░   7.0%  Core 9:  ████████████░░░░░░░░  63.0% │
+  │ Core 2:  ██░░░░░░░░░░░░░░░░░░  14.0%  Core 10: ██████████████░░░░░░  70.0% │
+  │ Core 3:  ████░░░░░░░░░░░░░░░░  21.0%  Core 11: ███████████████░░░░░  77.0% │
+  │ Core 4:  █████░░░░░░░░░░░░░░░  28.0%  Core 12: ████████████████░░░░  84.0% │
+  │ Core 5:  ███████░░░░░░░░░░░░░  35.0%  Core 13: ██████████████████░░  91.0% │
+  │ Core 6:  ████████░░░░░░░░░░░░  42.0%  Core 14: ███████████████████░  98.0% │
+  │ Core 7:  █████████░░░░░░░░░░░  49.0%  Core 15: █░░░░░░░░░░░░░░░░░░░   5.0% │
+  └────────────────────────────────────────────────────────────────────────────┘
 
- ┌────────────────────────────────────────────────────────────────────────────┐
- │ GPUs                                                                       │
- │────────────────────────────────────────────────────────────────────────────│
- │ GPU 0: NVIDIA RTX A6000 | Util: 80.0% | Temp: 59°C | Power: 110.0W         │
- │ Util:████████████████░░░░   80.0%                                          │
- │ VRAM:█████████████████░░░  42.8GB/48.0G  89.1%                             │
- └────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────┐
+  │ GPUs                                                                       │
+  │────────────────────────────────────────────────────────────────────────────│
+  │ GPU 0: NVIDIA RTX A6000 | Util: 80.0% | Temp: 59°C | Power: 110.0W         │
+  │ Util:████████████████░░░░   80.0%                                          │
+  │ VRAM:█████████████████░░░  42.8GB/48.0G  89.1%                             │
+  └────────────────────────────────────────────────────────────────────────────┘
 
- ┌────────────────────────────────────────────────────────────────────────────┐
- │ GPU PROCESSES  ←/→ scroll 0                                                │
- │────────────────────────────────────────────────────────────────────────────│
- │ PID     USER     DEV TYPE   GPU  GPU MEM    CPU HOST MEM Command           │
- │────────────────────────────────────────────────────────────────────────────│
- │ 54321   iforevan 0   C       --   39506M  12.0%    7768M llama-server --ho │
- └────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────┐
+  │ GPU PROCESSES  ←/→ scroll 0                                                │
+  │────────────────────────────────────────────────────────────────────────────│
+  │ PID     USER     DEV TYPE   GPU  GPU MEM    CPU HOST MEM Command           │
+  │────────────────────────────────────────────────────────────────────────────│
+  │ 54321   iforevan 0   C       --   39506M  12.0%    7768M llama-server --ho │
+  └────────────────────────────────────────────────────────────────────────────┘
 
- Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
+  Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
 ```
 
-Shrink to 50 columns and the box narrows with the terminal, bars shorten, the GPU title drops segments, and the footer compacts — no wrapping, no overwritten content:
+Shrink to 50 columns and the box narrows with the terminal, bars shorten, cores degrade to bare percentages, each GPU condenses to a single line with an inline util mini bar, and the footer compacts — no wrapping, no overwritten content:
 
 ```
- termmon 1.26.0 | 14:32:07
+  termmon 1.27.0 |
 
- ┌──────────────────────────────────────────────┐
- │ SYSTEM MEMORY                                │
- │──────────────────────────────────────────────│
- │ Mem: █████████████ U 12.5 | C  2.4 | F  0.5G │
- │ Total:   15.4 GB | Available:    2.9 GB      │
- │ Swap:███████████░░░░░░░░  2.7/ 4.3GB  62.5%  │
- └──────────────────────────────────────────────┘
-
- ┌──────────────────────────────────────────────┐
- │ CPU: 16 Cores | Usage: 23.4% | Temp: 46°C    │
- │──────────────────────────────────────────────│
- │ Core 0:  ░░░░░   0.0%  Core 8:  ██░░░  56.0% │
- │ Core 1:  █░░░░   7.0%  Core 9:  ███░░  63.0% │
- │ Core 2:  █░░░░  14.0%  Core 10: ███░░  70.0% │
- │ Core 3:  █░░░░  21.0%  Core 11: ███░░  77.0% │
- │ Core 4:  █░░░░  28.0%  Core 12: ████░  84.0% │
- │ Core 5:  █░░░░  35.0%  Core 13: ████░  91.0% │
- │ Core 6:  ██░░░  42.0%  Core 14: ████░  98.0% │
- │ Core 7:  ██░░░  49.0%  Core 15: █░░░░   5.0% │
- └──────────────────────────────────────────────┘
-
- ┌──────────────────────────────────────────────┐
- │ GPUs                                         │
- │──────────────────────────────────────────────│
- │ GPU 0: NVIDIA RTX A6000 | Util: 80.0%        │
- │ Util:████████████████░░░░   80.0%            │
- │ VRAM:███████████████░░  42.8GB/48.0G  89.1%  │
- └──────────────────────────────────────────────┘
-
- ┌──────────────────────────────────────────────┐
- │ GPU PROCESSES  ←/→ scroll 0                  │
- │──────────────────────────────────────────────│
- │ PID     USER     DEV TYPE   GPU  GPU MEM    C│
- │──────────────────────────────────────────────│
- │ 54321   iforevan 0   C       --   39506M  12 │
- └──────────────────────────────────────────────┘
-
- q:quit r:rate h:help ←/→:scroll
+  ┌──────────────────────────────────────────────┐
+  │ SYSTEM MEMORY                                │
+  │──────────────────────────────────────────────│
+  │ Mem: █████████████ U 12.5 | C  2.4 | F  0.5G │
+  └──────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────┐
+  │ CPU: 16 Cores | Usage: 23.4% | Temp: 46°C    │
+  │──────────────────────────────────────────────│
+  │  0%  14%   28%   42%   56%   70%   84%   98% │
+  │  7%  21%   35%   49%   63%   77%   91%    5% │
+  └──────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────┐
+  │ GPUs                                         │
+  │──────────────────────────────────────────────│
+  │ GPU 0: NVIDIA RTX A6000 | Util: ████░░  80.0%│
+  └──────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────┐
+  │ GPU PROCESSES  ←/→ scroll 0                  │
+  │──────────────────────────────────────────────│
+  │ PID     USER     DEV TYPE   GPU  GPU MEM    C│
+  │──────────────────────────────────────────────│
+  │ 54321   iforevan 0   C       --   39506M  12 │
+  └──────────────────────────────────────────────┘
+  q:quit r:rate h:help ←/→:scroll
 ```
 
 On short terminals (Termius on an iPad, 34 rows here) the blank rows between sections disappear and the cores pack into three narrower columns, so every core stays visible while the GPU process table keeps its space:
 
 ```
- termmon 1.26.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
+  termmon 1.27.0 - System Monitor |          | q:quit r:rate h:help
 
- ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ SYSTEM MEMORY                                                                                            │
- │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ Mem: ████████████████████ Used:  12.5 GB | Cache:   2.4 GB | Free:   0.5 GB                              │
- │ Total:   15.4 GB | Available:    2.9 GB                                                                  │
- │ Swap:████████████░░░░░░░░  2.7/ 4.3GB  62.5%                                                             │
- └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ CPU: 16 Cores | Usage: 23.4% | Temp: 46°C                                                                │
- │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ Core 0:  ░░░░░░░░░░░░░░░░░   0.0%  Core 6:  ███████░░░░░░░░░░  42.0%  Core 12: ███████████████░░░  84.0% │
- │ Core 1:  █░░░░░░░░░░░░░░░░   7.0%  Core 7:  ████████░░░░░░░░░  49.0%  Core 13: ████████████████░░  91.0% │
- │ Core 2:  ██░░░░░░░░░░░░░░░  14.0%  Core 8:  █████████░░░░░░░░  56.0%  Core 14: █████████████████░  98.0% │
- │ Core 3:  ███░░░░░░░░░░░░░░  21.0%  Core 9:  ██████████░░░░░░░  63.0%  Core 15: █░░░░░░░░░░░░░░░░░   5.0% │
- │ Core 4:  ████░░░░░░░░░░░░░  28.0%  Core 10: ███████████░░░░░░  70.0%                                     │
- │ Core 5:  █████░░░░░░░░░░░░  35.0%  Core 11: █████████████░░░░  77.0%                                     │
- └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ GPUs                                                                                                     │
- │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ GPU 0: NVIDIA RTX A6000 | Util: 80.0% | Temp: 59°C | Power: 110.0W                                       │
- │ Util:████████████████░░░░   80.0%  VRAM:█████████████████░░░  42.8GB/48.0G  89.1%                        │
- └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ GPU PROCESSES  ←/→ scroll 0                                                                              │
- │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ PID     USER     DEV TYPE   GPU  GPU MEM    CPU HOST MEM Command                                         │
- │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ 54321   iforevan 0   C       --   39506M  12.0%    7768M llama-server --host 127.0.0.1 --port 8080 -c 16 │
- └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ SYSTEM MEMORY                                                                                            │
+  │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ Mem: ████████████████████ Used:  12.5 GB | Cache:   2.4 GB | Free:   0.5 GB                              │
+  │ Total:   15.4 GB | Available:    2.9 GB                                                                  │
+  │ Swap:████████████░░░░░░░░  2.7/ 4.3GB  62.5%                                                             │
+  └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ CPU: 16 Cores | Usage: 23.4% | Temp: 46°C                                                                │
+  │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ Core 0:  ░░░░░░░░░░░░░░░░░   0.0%  Core 6:  ███████░░░░░░░░░░  42.0%  Core 12: ███████████████░░░  84.0% │
+  │ Core 1:  █░░░░░░░░░░░░░░░░   7.0%  Core 7:  ████████░░░░░░░░░  49.0%  Core 13: ████████████████░░  91.0% │
+  │ Core 2:  ██░░░░░░░░░░░░░░░  14.0%  Core 8:  █████████░░░░░░░░  56.0%  Core 14: █████████████████░  98.0% │
+  │ Core 3:  ███░░░░░░░░░░░░░░  21.0%  Core 9:  ██████████░░░░░░░  63.0%  Core 15: █░░░░░░░░░░░░░░░░░   5.0% │
+  │ Core 4:  ████░░░░░░░░░░░░░  28.0%  Core 10: ███████████░░░░░░  70.0%                                     │
+  │ Core 5:  █████░░░░░░░░░░░░  35.0%  Core 11: █████████████░░░░  77.0%                                     │
+  └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ GPUs                                                                                                     │
+  │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ GPU 0: NVIDIA RTX A6000 | Util: 80.0% | Temp: 59°C | Power: 110.0W                                       │
+  │ Util:████████████████░░░░   80.0%  VRAM:█████████████████░░░  42.8GB/48.0G  89.1%                        │
+  └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ GPU PROCESSES  ←/→ scroll 0                                                                              │
+  │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ PID     USER     DEV TYPE   GPU  GPU MEM    CPU HOST MEM Command                                         │
+  │──────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ 54321   iforevan 0   C       --   39506M  12.0%    7768M llama-server --host 127.0.0.1 --port 8080 -c 16 │
+  └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
- Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
+  Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
 ```
 
-On a many-thread machine — here 2 sockets × 20 cores / 40 threads = 80 logical CPUs at 120 columns — the cores pack into as many columns as fit (five here), so every thread stays visible instead of tails of columns going missing:
+On a many-thread machine — here 2 sockets × 20 cores / 40 threads = 80 logical CPUs at 120 columns — the cores pack into as many columns as fit (six here, in slim numbered cells), so every thread stays visible instead of tails of columns going missing:
 
 ```
- termmon 1.26.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
+ --- /home/iforevans/dev/termmon/termmon at 120x44 ---
+  termmon 1.27.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
 
- ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ SYSTEM MEMORY                                                                                                      │
- │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ Mem: ████████████████████ Used:  12.5 GB | Cache:   2.4 GB | Free:   0.5 GB                                        │
- │ Total:   15.4 GB | Available:    2.9 GB                                                                            │
- │ Swap:████████████░░░░░░░░  2.7/ 4.3GB  62.5%                                                                       │
- └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ CPU: 80 Cores | Usage: 23.4% | Temp: 46°C                                                                          │
- │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ Core 0:  ░░░░░   0.0%  Core 16: █░░░░  12.0%  Core 32: █░░░░  24.0%  Core 48: █░░░░  36.0%  Core 64: ██░░░░  48.0% │
- │ Core 1:  █░░░░   7.0%  Core 17: █░░░░  19.0%  Core 33: █░░░░  31.0%  Core 49: ██░░░  43.0%  Core 65: ███░░░  55.0% │
- │ Core 2:  █░░░░  14.0%  Core 18: █░░░░  26.0%  Core 34: █░░░░  38.0%  Core 50: ██░░░  50.0%  Core 66: ███░░░  62.0% │
- │ Core 3:  █░░░░  21.0%  Core 19: █░░░░  33.0%  Core 35: ██░░░  45.0%  Core 51: ██░░░  57.0%  Core 67: ████░░  69.0% │
- │ Core 4:  █░░░░  28.0%  Core 20: ██░░░  40.0%  Core 36: ██░░░  52.0%  Core 52: ███░░  64.0%  Core 68: ████░░  76.0% │
- │ Core 5:  █░░░░  35.0%  Core 21: ██░░░  47.0%  Core 37: ██░░░  59.0%  Core 53: ███░░  71.0%  Core 69: ████░░  83.0% │
- │ Core 6:  ██░░░  42.0%  Core 22: ██░░░  54.0%  Core 38: ███░░  66.0%  Core 54: ███░░  78.0%  Core 70: █████░  90.0% │
- │ Core 7:  ██░░░  49.0%  Core 23: ███░░  61.0%  Core 39: ███░░  73.0%  Core 55: ████░  85.0%  Core 71: █████░  97.0% │
- │ Core 8:  ██░░░  56.0%  Core 24: ███░░  68.0%  Core 40: ████░  80.0%  Core 56: ████░  92.0%  Core 72: █░░░░░   4.0% │
- │ Core 9:  ███░░  63.0%  Core 25: ███░░  75.0%  Core 41: ████░  87.0%  Core 57: ████░  99.0%  Core 73: █░░░░░  11.0% │
- │ Core 10: ███░░  70.0%  Core 26: ████░  82.0%  Core 42: ████░  94.0%  Core 58: █░░░░   6.0%  Core 74: █░░░░░  18.0% │
- │ Core 11: ███░░  77.0%  Core 27: ████░  89.0%  Core 43: █░░░░   1.0%  Core 59: █░░░░  13.0%  Core 75: █░░░░░  25.0% │
- │ Core 12: ████░  84.0%  Core 28: ████░  96.0%  Core 44: █░░░░   8.0%  Core 60: █░░░░  20.0%  Core 76: █░░░░░  32.0% │
- │ Core 13: ████░  91.0%  Core 29: █░░░░   3.0%  Core 45: █░░░░  15.0%  Core 61: █░░░░  27.0%  Core 77: ██░░░░  39.0% │
- │ Core 14: ████░  98.0%  Core 30: █░░░░  10.0%  Core 46: █░░░░  22.0%  Core 62: █░░░░  34.0%  Core 78: ██░░░░  46.0% │
- │ Core 15: █░░░░   5.0%  Core 31: █░░░░  17.0%  Core 47: █░░░░  29.0%  Core 63: ██░░░  41.0%  Core 79: ███░░░  53.0% │
- └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ GPUs                                                                                                               │
- │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ GPU 0: NVIDIA RTX A6000 | Util: 80.0% | Temp: 59°C | Power: 110.0W                                                 │
- │ Util:████████████████░░░░   80.0%  VRAM:█████████████████░░░  42.8GB/48.0G  89.1%                                  │
- └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
- │ GPU PROCESSES  ←/→ scroll 0                                                                                        │
- │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ PID     USER     DEV TYPE   GPU  GPU MEM    CPU HOST MEM Command                                                   │
- │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
- │ 54321   iforevan 0   C       --   39506M  12.0%    7768M llama-server --host 127.0.0.1 --port 8080 -c 163840 -ngl  │
- └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ SYSTEM MEMORY                                                                                                      │
+  │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ Mem: ████████████████████ Used: 120.5 GB | Cache:  40.2 GB | Free:  96.3 GB                                        │
+  │ Total:  257.0 GB | Available:  130.0 GB                                                                            │
+  │ Swap:█░░░░░░░░░░░░░░░░░░░  0.5/ 8.0GB   6.2%                                                                       │
+  └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ CPU: 80 Cores | Usage: 23.4% | Temp: 46°C                                                                          │
+  │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ 0:  ░░░░░░   0.0%  14: █████░  98.0%  28: █████░  96.0%  42: █████░  94.0%  56: ██████░  92.0%  70: ██████░  90.0% │
+  │ 1:  █░░░░░   7.0%  15: █░░░░░   5.0%  29: █░░░░░   3.0%  43: █░░░░░   1.0%  57: ██████░  99.0%  71: ██████░  97.0% │
+  │ 2:  █░░░░░  14.0%  16: █░░░░░  12.0%  30: █░░░░░  10.0%  44: █░░░░░   8.0%  58: █░░░░░░   6.0%  72: █░░░░░░   4.0% │
+  │ 3:  █░░░░░  21.0%  17: █░░░░░  19.0%  31: █░░░░░  17.0%  45: █░░░░░  15.0%  59: █░░░░░░  13.0%  73: █░░░░░░  11.0% │
+  │ 4:  █░░░░░  28.0%  18: █░░░░░  26.0%  32: █░░░░░  24.0%  46: █░░░░░  22.0%  60: █░░░░░░  20.0%  74: █░░░░░░  18.0% │
+  │ 5:  ██░░░░  35.0%  19: █░░░░░  33.0%  33: █░░░░░  31.0%  47: █░░░░░  29.0%  61: █░░░░░░  27.0%  75: █░░░░░░  25.0% │
+  │ 6:  ██░░░░  42.0%  20: ██░░░░  40.0%  34: ██░░░░  38.0%  48: ██░░░░  36.0%  62: ██░░░░░  34.0%  76: ██░░░░░  32.0% │
+  │ 7:  ██░░░░  49.0%  21: ██░░░░  47.0%  35: ██░░░░  45.0%  49: ██░░░░  43.0%  63: ██░░░░░  41.0%  77: ██░░░░░  39.0% │
+  │ 8:  ███░░░  56.0%  22: ███░░░  54.0%  36: ███░░░  52.0%  50: ███░░░  50.0%  64: ███░░░░  48.0%  78: ███░░░░  46.0% │
+  │ 9:  ███░░░  63.0%  23: ███░░░  61.0%  37: ███░░░  59.0%  51: ███░░░  57.0%  65: ███░░░░  55.0%  79: ███░░░░  53.0% │
+  │ 10: ████░░  70.0%  24: ████░░  68.0%  38: ███░░░  66.0%  52: ███░░░  64.0%  66: ████░░░  62.0%                     │
+  │ 11: ████░░  77.0%  25: ████░░  75.0%  39: ████░░  73.0%  53: ████░░  71.0%  67: ████░░░  69.0%                     │
+  │ 12: █████░  84.0%  26: ████░░  82.0%  40: ████░░  80.0%  54: ████░░  78.0%  68: █████░░  76.0%                     │
+  │ 13: █████░  91.0%  27: █████░  89.0%  41: █████░  87.0%  55: █████░  85.0%  69: █████░░  83.0%                     │
+  └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ GPUs                                                                                                               │
+  │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ GPU 0: NVIDIA RTX A6000 | Util: 80.0% | Temp: 59°C | Power: 110.0W                                                 │
+  │ Util:████████████████░░░░   80.0%  VRAM:█████████████████░░░  42.8GB/48.0G  89.1%                                  │
+  │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ GPU 1: NVIDIA RTX A6000 | Util: 12.0% | Temp: 44°C | Power: 72.0W                                                  │
+  │ Util:██░░░░░░░░░░░░░░░░░░   12.0%  VRAM:████░░░░░░░░░░░░░░░░  11.9GB/48.0G  24.8%                                  │
+  └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ GPU PROCESSES  ←/→ scroll 0                                                                                        │
+  │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ PID     USER     DEV TYPE   GPU  GPU MEM    CPU HOST MEM Command                                                   │
+  │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ 54321   iforevan 0   C       --   39506M  12.0%    7768M llama-server --host 127.0.0.1 --port 8080 -ngl 99         │
+  └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
+```
 
- Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
+The same 80-thread box squeezed to 26 rows shows the short-terminal fallbacks: a full core grid can never fit at this height, so the CPU box collapses to a single overall-usage bar rather than drawing a grid with cores missing; each GPU drops to one line with inline util/VRAM mini bars; the memory box and the process table still render in full:
+
+```
+ --- /home/iforevans/dev/termmon/termmon at 115x26 ---
+  termmon 1.27.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
+
+  ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ SYSTEM MEMORY                                                                                                 │
+  │───────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ Mem: ████████████████████ Used: 120.5 GB | Cache:  40.2 GB | Free:  96.3 GB                                   │
+  └───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ CPU: 80 Cores | Usage: 23.4% | Temp: 46°C                                                                     │
+  │───────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ CPU: ████░░░░░░░░░░░░░░░░  23.4%                                                                              │
+  └───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ GPUs                                                                                                          │
+  │───────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ GPU 0: NVIDIA RTX A6000 | Util: ████████░░  80.0% | VRAM: ████████░░ 42.8/48.0G | Temp: 59°C | Power: 110.0W  │
+  │ GPU 1: NVIDIA RTX A6000 | Util: █░░░░░░░░░  12.0% | VRAM: ██░░░░░░░░ 11.9/48.0G | Temp: 44°C | Power: 72.0W   │
+  └───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+  │ GPU PROCESSES  ←/→ scroll 0                                                                                   │
+  │───────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ PID     USER     DEV TYPE   GPU  GPU MEM    CPU HOST MEM Command                                              │
+  │───────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+  │ 54321   iforevan 0   C       --   39506M  12.0%    7768M llama-server --host 127.0.0.1 --port 8080 -ngl 99    │
+  └───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+  Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
 ```
 
 Below ~24 columns termmon shows a "Terminal too small" notice rather than rendering a mangled dashboard.
@@ -296,7 +316,7 @@ Below ~24 columns termmon shows a "Terminal too small" notice rather than render
 - **Memory Stats**: Linux reads `/proc/meminfo` directly — `Cache = Buffers + Cached + SReclaimable`, `Used = Total − Free − Cache` (so Used + Cache + Free == Total); `MemAvailable` is shown beside the bar, never as a segment. macOS reads `hw.memsize` + `host_statistics64` — `Used = active + wired`, `Free = free_count`, cache absorbs the remainder (mirrors psutil's macOS accounting, verified against it). Other platforms use psutil (its Linux `.cached` already folds in SReclaimable, so mixing both would double-count)
 - **Process Info**: Linux parses `/proc/[pid]/{stat,status,cmdline}` with jiffies-delta CPU%; macOS uses `libproc`/`proc_pidinfo` with mach-tick delta CPU% (top-N by host RSS as the UMA proxy for GPU activity); Python uses psutil.Process()
 - **Refresh Rate**: 1 second by default — launch with `-i`/`--interval SECONDS` (0.5–60), or cycle presets (0.5/1/2/5/10/30/60s) live with the `r` key
-- **Layout**: Adaptive box width (`min(120, terminal_width - 2)`), computed bar widths, and per-section two-column/single-column breakpoints. The per-core grid packs into 1–8 columns chosen from *both* width and height (full `Core 79:` cells, then bare-label slim cells, then integer-percentage cells as a last resort) so no core is ever hidden when the grid outgrows the height budget. All drawing goes through a single bounds-clipping `_safe_addstr()` helper
+- **Layout**: Adaptive box width (`min(120, terminal_width - 2)`), computed bar widths, and per-section two-column/single-column breakpoints. Vertical space is handed out by absolute bottom limits: each section may use everything down to the exact minimum its lower neighbours still need, so slack is never stranded between boxes. The per-core grid packs into up to 24 columns chosen from *both* width and height across five cell tiers (full `Core 79:` cells → bare-label slim cells → integer percentages → no bar → bare percentages); when even the micro grid cannot fit the rows left, the CPU box shows one overall-usage bar instead of clipping the grid. On short terminals each GPU renders as one line with inline util/VRAM mini bars (the drop-to-fit order under pressure: Power, then Temp, then VRAM). All drawing goes through a single bounds-clipping `_safe_addstr()` helper
 - **Resize handling**: `SIGWINCH` triggers a kernel `TIOCGWINSZ` query (not the stale curses `getmaxyx()` cache), then `resizeterm()` + `clear()`
 
 ## Testing
@@ -331,9 +351,17 @@ python3 tests/test_pty_layout.py --bin ./termmon    # the C port, live data
 python3 tests/test_pty_layout.py --show 80
 ```
 
-The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…`) and diffs the pyte-parsed screen row-for-row — the strongest guarantee the port is behaviourally identical. The mock suite asserts no write lands outside the terminal grid and that box edges stay consistent. The PTY suite is the one that catches resize bugs — a mock harness never fires `SIGWINCH`, so it cannot detect stale curses geometry.
+The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…`) and diffs the pyte-parsed screen row-for-row — the strongest guarantee the port is behaviourally identical. **The Python oracle is frozen at v1.27.0**: these harnesses pin C behaviour to it from here on; if a future C layout change intentionally diverges, update or retire the golden comparison rather than editing `termmon.py`. The mock suite asserts no write lands outside the terminal grid and that box edges stay consistent. The PTY suite is the one that catches resize bugs — a mock harness never fires `SIGWINCH`, so it cannot detect stale curses geometry.
 
 ## Development Timeline
+
+### v1.27.0 (2026-12-01) — **last release mirrored in the Python reference**
+- **Short-terminal redesign** (verified live on the 80-thread / 2×A6000 box at its real 115×26 terminal, where the CPU box used to render empty): the per-section height budgets in `draw()` were replaced by absolute bottom limits — every section may draw down to the exact minimum the sections below still need, and a section that ends early passes its slack on automatically. This alone reclaimed the stranded rows that had been starving the CPU and GPU boxes.
+- **Compact GPU lines**: when full GPU rows cannot fit, each GPU renders as a single line — `GPU 0: <name> | Util: <mini bar> 80.0% | VRAM: <mini bar> 42.8/48.0G | Temp | Power` — with the mini bars colour-overlaid like the full gauges. Under width pressure segments drop in order Power → Temp → VRAM, and the mini bar shrinks from 10 to 6 blocks on tight boxes so Util always survives.
+- **CPU grid: honest or gone**: the physical-core collapse experiment is out. The thread grid draws only when *all* cores fit; otherwise the CPU box shows a single `CPU: <bar> <pct>` summary row. A partial grid that silently omits cores reads as broken, so we prefer the honest one-liner.
+- **Micro cell tier + wider grids**: `cpu_core_columns()` gained a fifth tier (bare `23%` cells, 3 columns wide) and the column cap went 10 → 24, so wide-but-short terminals can still show a complete core grid.
+- **`gpu_full` reservation fix**: below 84 columns the Util and VRAM bars stack, so each GPU costs three rows, not two — the old `3n+3` formula under-reserved that and crushed the last process row at 50 cols. Reservations now follow the real row counts.
+- **Python reference frozen**: `termmon.py` was mirrored byte-for-byte one final time (golden C-vs-Python identical at 115×26, 110×34/30/38, 120×40, 80×30, 50×26, 28×20 on the 80-thread dataset). From v1.27.0 forward all development happens on the C port only; the file stays in-tree as the golden oracle.
 
 ### v1.26.0 (2026-11-10)
 - **No more invisible cores on many-thread machines**: the per-core grid splits cores *column-major* (column c holds cores `[c*rows, (c+1)*rows)`), so when the height budget ran out mid-grid it silently hid one tail slice per column — on a new 2-socket box (80 threads) the 3-column mode dropped cores 17–26, 44–53 and 71–79 entirely. Column count is now chosen from *both* dimensions by a pure helper (`cpu_core_columns()` in layout.c, mirrored in the Python oracle): start from what the width allows, then add columns while the rows don't fit the height budget and another cell still fits — full cells first ("Core 79:" + ≥5-block bar + decimal %), then slim cells (bare "79:" label), then last-resort cells with an integer percentage (the existing per-cell degrade ladder already trimmed labels/percentages *within* a cell; the column count now follows the same tiers). Ladder generalized 1/2/3 → 1–8 columns; wide roomy terminals still render 2 columns with 20-block bars exactly as before. Verified live on the 80-thread / 2×A6000 machine: 132×44 shows all 80 cores; the old layout showed 39. Golden C-vs-Python byte-identical at all nine sizes plus new 80-core parity checks (9 sizes); new unit tests cover the tier math.

@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.26.0"
+#define TERMMON_VERSION "1.27.0"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -20,7 +20,7 @@ extern double g_refresh_interval;
 #define MAX_GPU_PROCS 5
 #define MAX_CORES 256
 #define MAX_GPUS 8
-#define MAX_CORE_COLS 8
+#define MAX_CORE_COLS 24
 
 #define COLOR_TITLE 1
 #define COLOR_MEMORY 2
@@ -45,7 +45,9 @@ typedef struct {
     double cpu_usage;
     double cpu_temp;
     int has_temp;
-    int core_count;
+    int core_count;      /* logical cores (threads) sampled */
+    int phys_count;      /* physical cores; 0 = topology unknown (never collapse) */
+    short phys_of[MAX_CORES]; /* logical -> physical index, -1 unknown */
     double per_core[MAX_CORES];
 } SysData;
 

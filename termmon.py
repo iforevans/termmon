@@ -3,6 +3,13 @@
 termmon - Terminal System Monitor
 ==================================
 
+.. deprecated:: 1.27.0
+    This Python implementation is FROZEN as of v1.27.0 (2026-12-01). All
+    further development happens exclusively on the C port under ``src/``.
+    This file is kept as the reference oracle for the golden-screen parity
+    tests (tests/test_golden.py, tests/test_pty_layout.py); do not add
+    features or layout changes here — implement them in C only.
+
 A unified terminal-based system monitor combining `htop` (system RAM/CPU)
 and GPU monitoring (nvidia-smi on Linux / powermetrics on macOS) into a
 single dashboard.
@@ -72,7 +79,7 @@ _SYSTEM = platform.system()  # 'Linux' or 'Darwin'
 _IS_MACOS = _SYSTEM == "Darwin"
 _IS_LINUX = _SYSTEM == "Linux"
 
-__version__ = "1.26.0"
+__version__ = "1.27.0"
 __author__ = "Ifor Evans"
 
 
@@ -84,7 +91,7 @@ MIN_BOX_WIDTH = 24     # Below this the terminal is too small to render anything
 REFRESH_INTERVAL = 1   # Seconds between auto-refreshes
 REFRESH_INTERVAL_MIN = 0.5
 REFRESH_INTERVAL_MAX = 60.0
-MAX_CORE_COLS = 8      # Never pack per-core rows into more columns than this
+MAX_CORE_COLS = 24     # Never pack per-core rows into more columns than this
 
 
 def apply_interval_args(argv: list) -> None:
@@ -157,6 +164,24 @@ GPU_COMPUTE_QUERY = "pid,process_name,used_gpu_memory"
 MAX_GPU_PROCS = 5
 
 
+GPU_MINI_BAR = 10  # blocks in the compact per-GPU inline bars
+
+
+def bar_filled(percent: float, width: int) -> int:
+    """Filled-block count for a bar; mirrors the C bar_filled()."""
+    pct = min(max(percent, 0.0), 100.0)
+    filled = int(pct / 100.0 * width) if pct > 0 else 0
+    if pct > 0 and filled < 1:
+        filled = 1
+    return min(filled, width)
+
+
+def mini_bar(percent: float, width: int = GPU_MINI_BAR) -> str:
+    """Inline percentage bar ("████░░░░░░"); mirrors the C compact GPU rows."""
+    f = bar_filled(percent, width)
+    return "█" * f + "░" * (width - f)
+
+
 def cpu_core_columns(content_width: int, label_width: int, pct_len: int,
                      gap_width: int, core_count: int, avail_rows: int) -> int:
     """Column count for the per-core grid. The grid splits cores column-major
@@ -166,19 +191,26 @@ def cpu_core_columns(content_width: int, label_width: int, pct_len: int,
     So: start from what the width allows (2 columns if they fit), then add
     columns while the rows do not fit the height budget and the width still
     fits another cell. First pass keeps the normal cell (full "Core 79:"
-    label + a usable bar + percentage); if the rows still do not fit, two
-    slimmer passes follow, matching the two degrade stages core_cell applies
-    to tight cells: bare "79:" label (4) with the decimal percentage, then
-    — only as a last resort — an integer percentage (" 13%", 5). Mirrors
-    the C cpu_core_columns() in layout.c.
+    label + a usable bar + percentage); if the rows still do not fit, four
+    slimmer passes follow, matching the degrade stages core_cell applies to
+    tight cells: bare "79:" label (4) with the decimal percentage, then an
+    integer percentage (" 13%", 5), then a bare "79:" label + bar with the
+    percentage dropped entirely, and — only as a last resort — a micro cell
+    that is just the integer percentage ("23%", 3: no label, no bar) so a
+    wide-but-short terminal can still pack every core into a couple of rows.
+    If even that cannot reach avail_rows the width simply caps the columns and
+    the last row(s) clip; only the final cores are hidden, never middle
+    slices. Mirrors the C cpu_core_columns() in layout.c.
     """
     full_cell = label_width + MIN_BAR_WIDTH + pct_len
     slim_label = min(label_width, 4)
     slim_cell = slim_label + MIN_BAR_WIDTH + pct_len
     int_cell = slim_label + MIN_BAR_WIDTH + 5  # " %3.0f%%" => 5
+    bar_cell = slim_label + MIN_BAR_WIDTH      # no percentage at all
+    micro_cell = 3                             # bare "23%", no label/bar
     n_cols = 2 if content_width >= full_cell * 2 + gap_width else 1
     avail_rows = max(avail_rows, 1)
-    for cell in (full_cell, slim_cell, int_cell):
+    for cell in (full_cell, slim_cell, int_cell, bar_cell, micro_cell):
         while (n_cols < MAX_CORE_COLS
                and (core_count + n_cols - 1) // n_cols > avail_rows
                and content_width >= cell * (n_cols + 1) + gap_width * n_cols):
@@ -203,6 +235,7 @@ class TermMon:
         self.gpu_processes: List[Dict[str, Any]] = []
         self.system_data: Dict[str, Any] = {}
         self.core_count: int = self._get_core_count()
+        self.phys_of, self.phys_count = self._get_phys_map(self.core_count)
         self._resized: bool = False  # SIGWINCH flag
         self.process_scroll_x: int = 0  # Horizontal scroll offset for nvtop-style process table
         self._stats_lock = threading.Lock()  # Protects gpu_data, gpu_processes, system_data
@@ -294,6 +327,38 @@ class TermMon:
     def _get_core_count() -> int:
         """Read CPU core count (cross-platform)."""
         return psutil.cpu_count() or 0
+
+    @staticmethod
+    def _get_phys_map(core_count: int) -> Tuple[Optional[list], int]:
+        """Logical -> physical core map from sysfs thread_siblings_list.
+
+        Returns (phys_of, phys_count); (None, 0) when the topology cannot
+        be read (non-Linux), which disables the physical-core collapse.
+        Mirrors the C collect_cpu_topology() in collect.c.
+        """
+        if core_count < 1 or not sys.platform.startswith('linux'):
+            return None, 0
+        try:
+            phys_of = [None] * core_count
+            group_of = {}
+            for cpu in range(core_count):
+                with open(f"/sys/devices/system/cpu/cpu{cpu}/topology/"
+                          f"thread_siblings_list") as fh:
+                    spec = fh.read().strip()
+                nums = []
+                for part in spec.split(','):
+                    if '-' in part:
+                        a, b = part.split('-', 1)
+                        nums.extend(range(int(a), int(b) + 1))
+                    else:
+                        nums.append(int(part))
+                key = min(nums)
+                if key not in group_of:
+                    group_of[key] = len(group_of)
+                phys_of[cpu] = group_of[key]
+            return phys_of, len(group_of)
+        except OSError:
+            return None, 0
 
     @staticmethod
     def _get_cpu_temp() -> Optional[float]:
@@ -935,6 +1000,8 @@ class TermMon:
                     'cpu_usage': sum(per_core_raw) / max(len(per_core_raw), 1),
                     'core_count': self.core_count,
                     'per_core_usage': per_core_usage,
+                    'phys_of': self.phys_of,
+                    'phys_count': self.phys_count,
                     'cpu_temp': self._get_cpu_temp(),
                 }
             except KeyboardInterrupt:
@@ -1553,6 +1620,24 @@ class TermMon:
 
         cpu_temp = sysdata.get('cpu_temp')
 
+        # Decide the displayed set BEFORE the title: count the rows every
+        # core needs at the slimmest cell tier. If they do not all fit, the
+        # box degrades to ONE overall-usage bar row instead of a partial
+        # grid — on a short terminal a truncated grid reads as broken ("where
+        # are the other cores?"), while a single honest bar answers the only
+        # question the tight space can afford. Mirrors the C
+        # draw_cpu_section().
+        per_core = sysdata.get('per_core_usage', [])
+        content_width = bw - 4  # -2 for borders, -2 for side padding
+        gap_width = 2
+        label_width = len(f"Core {max(0, core_count - 1)}:") + 1
+        pct_len = len(f" {100.0:5.1f}%")
+        avail_rows = max((height - 3) - (y + 3), 0)  # title + rule
+        n_cols = cpu_core_columns(content_width, label_width, pct_len,
+                                  gap_width, core_count, avail_rows)
+        rows = -(-core_count // n_cols) if core_count else 0
+        summary = core_count > 0 and rows > avail_rows
+
         # Box header. Overall CPU usage lives in the title to save one row on
         # short iPad/mobile SSH terminals.
         self._safe_addstr(stdscr, y, x, "┌" + "─" * (bw - 2) + "┐", 0, right_edge)
@@ -1571,28 +1656,28 @@ class TermMon:
         self._safe_addstr(stdscr, y, x, "│" + "─" * (bw - 2) + "│", 0, right_edge)
         y += 1
 
-        per_core = sysdata.get('per_core_usage', [])
+        if summary:
+            # One honest row: overall usage bar + percentage. The box title
+            # already carries temp/load, so nothing else goes here and the
+            # bar gets the whole remaining width.
+            border_x = x + bw - 1
+            if y < height - 3:
+                util_info = f" {cpu_pct:5.1f}%"
+                bar_w = self._bar_width(bw, False, 7 + len(util_info) + 1)
+                self._safe_addstr(stdscr, y, x, "│" + " " * (bw - 2) + "│", 0, right_edge)
+                self._safe_addstr(stdscr, y, x, "│ CPU:", 0, right_edge)
+                self.draw_bar(stdscr, y, x + 7, cpu_pct, bar_w, COLOR_CPU, border_x)
+                self._safe_addstr(stdscr, y, x + 7 + bar_w, util_info, 0, border_x)
+                self._safe_addstr(stdscr, y, border_x, "│", 0, right_edge)
+                y += 1
+            self._safe_addstr(stdscr, y, x, "└" + "─" * (bw - 2) + "┘", 0, right_edge)
+            return y + gap
 
         # Build each row as one complete string instead of several positioned
         # writes; this avoids stale characters and cursor drift on narrow
         # terminals, then overlay only the coloured filled blocks.
-        content_width = bw - 4  # -2 for borders, -2 for side padding
-        gap_width = 2
-
-        # Keep labels aligned for Core 10+ without wasting a chunk of spaces
-        # before the bar. The percentage sits after the bar.
-        label_width = len(f"Core {max(0, core_count - 1)}:") + 1
-        pct_len = len(f" {100.0:5.1f}%")
-
-        # A cell needs label + a usable bar + percentage. Pack cores into as
-        # many columns as the width allows; when the current columns' rows
-        # would not fit the height we were given, add (shorter) columns so no
-        # core row is ever clipped out of existence — see cpu_core_columns().
-        avail_rows = (height - 3) - y
-        n_cols = cpu_core_columns(content_width, label_width, pct_len,
-                                  gap_width, core_count, avail_rows)
-
-        rows = (core_count + n_cols - 1) // n_cols
+        # (content_width, gap_width, label_width, pct_len, avail_rows, n_cols
+        # and rows were decided above, before the title.)
         rem = content_width - gap_width * (n_cols - 1)
         col_widths = [rem // n_cols] * n_cols
         # odd remainder widens the right-hand cells, matching the old 2-col rule
@@ -1625,8 +1710,23 @@ class TermMon:
                 pct_text = f" {core_pct:3.0f}%"
                 if width < len(label) + MIN_BAR_WIDTH + len(pct_text):
                     pct_text = ""
-            bar_width = max(1, width - len(label) - len(pct_text))
-            bar, filled = bar_parts(core_pct, bar_width)
+            micro = False
+            if width < len(label) + MIN_BAR_WIDTH:
+                # Last-resort micro cell: bare integer percentage, no label
+                # and no bar — lets a wide-but-short terminal pack every core
+                # into a couple of rows instead of clipping the grid into an
+                # empty box.
+                micro = True
+                label = ""
+                pct_text = (f" {core_pct:2.0f}%" if width >= 4
+                            else f"{core_pct:2.0f}%")
+            if micro:
+                bar_width = 0
+                filled = 0
+                bar = ""
+            else:
+                bar_width = max(1, width - len(label) - len(pct_text))
+                bar, filled = bar_parts(core_pct, bar_width)
             text = label + bar + pct_text
             return text[:width].ljust(width), len(label), filled
 
@@ -1688,7 +1788,7 @@ class TermMon:
             return 'No GPU data available (powermetrics may need entitlements)'
         return 'No GPU detected or GPU monitoring unavailable'
 
-    def _draw_gpu_section(self, stdscr, y: int, x: int, height: int, snapshot: Dict[str, Any], bw: int, gap: int = 2) -> int:
+    def _draw_gpu_section(self, stdscr, y: int, x: int, height: int, snapshot: Dict[str, Any], bw: int, gap: int = 2, compact: bool = False) -> int:
         """
         Draw the GPU monitoring section (2-column layout).
 
@@ -1731,7 +1831,27 @@ class TermMon:
                 else:
                     gpu_name = f"GPU {gpu['idx']}: {gpu['name']}"
 
-                segments = [gpu_name, f"Util: {gpu['gpu_util']:.1f}%"]
+                # Inline mini-bar length: on tight boxes a 10-block bar plus
+                # the GPU name would not fit at all and the drop loop would
+                # kill the whole Util segment, so shrink it beforehand.
+                mini = GPU_MINI_BAR if bw - 3 >= 50 else 6
+                if compact:
+                    # Compact lines carry an inline mini bar so the single
+                    # row keeps a visual gauge, not just a number.
+                    segments = [
+                        gpu_name,
+                        f"Util: {mini_bar(gpu['gpu_util'], mini)}"
+                        f" {gpu['gpu_util']:5.1f}%",
+                    ]
+                    if not is_uma and gpu['mem_total'] > 0:
+                        mp = gpu['mem_used'] / gpu['mem_total'] * 100.0
+                        segments.append(
+                            f"VRAM: {mini_bar(mp, mini)}"
+                            f" {gpu['mem_used'] / 1024:.1f}/"
+                            f"{gpu['mem_total'] / 1024:.1f}G"
+                        )
+                else:
+                    segments = [gpu_name, f"Util: {gpu['gpu_util']:.1f}%"]
                 if gpu['temp'] > 0:
                     segments.append(f"Temp: {gpu['temp']:.0f}°C")
                 if gpu['power'] > 0:
@@ -1747,11 +1867,33 @@ class TermMon:
                     gpu_header = gpu_header[:content_width]
                 self._safe_addstr(stdscr, y, x, "│" + " " * (bw - 2) + "│", 0, right_edge)
                 self._safe_addstr(stdscr, y, x, "│ " + gpu_header, 0, border_x)
-
+                if compact:
+                    # Recolor the inline mini bars (util in the CPU color,
+                    # VRAM in the VRAM color) like the full-size bars are.
+                    up = gpu_header.find("Util: ")
+                    if up >= 0:
+                        f = bar_filled(gpu['gpu_util'], mini)
+                        if f > 0:
+                            self._safe_addstr(
+                                stdscr, y, x + 2 + up + 6, "█" * f,
+                                curses.color_pair(COLOR_CPU) | curses.A_BOLD,
+                                border_x,
+                            )
+                    vp = gpu_header.find("VRAM: ")
+                    if vp >= 0 and not is_uma and gpu['mem_total'] > 0:
+                        f = bar_filled(
+                            gpu['mem_used'] / gpu['mem_total'] * 100.0, mini,
+                        )
+                        if f > 0:
+                            self._safe_addstr(
+                                stdscr, y, x + 2 + vp + 6, "█" * f,
+                                curses.color_pair(COLOR_VRAM) | curses.A_BOLD,
+                                border_x,
+                            )
                 self._safe_addstr(stdscr, y, border_x, "│", 0, right_edge)
                 y += 1
-                if y >= height - 2:
-                    break
+                if compact or y >= height - 2:
+                    continue
 
                 # --- Row 2: Util (left) | VRAM or UMA info (right) ---
                 util_info = f" {gpu['gpu_util']:6.1f}%"
@@ -1831,7 +1973,7 @@ class TermMon:
                             y += 1
 
                 # Separator between GPUs (if more GPUs and space available)
-                if y < height - 2 and int(gpu['idx']) < len(gpu_data) - 1:
+                if not compact and y < height - 2 and int(gpu['idx']) < len(gpu_data) - 1:
                     self._safe_addstr(stdscr, y, x, "│" + "─" * (bw - 2) + "│", 0, right_edge)
                     y += 1
 
@@ -2003,28 +2145,67 @@ class TermMon:
         # just its header.
         want = max(1, min(3, len(snapshot['gpu_processes'])))
         proc_min = 7 + want  # header+title+rule+colhdr+rule+rows+box footer + app footer
-        # What the GPU section needs to show every GPU in full: chrome + 2 rows
-        # per GPU + inter-GPU rules. The CPU core rows are the most expendable
-        # content on the screen, so they absorb the squeeze first.
         n_gpus = len(snapshot['gpu_data'])
-        gpu_need = 3 * n_gpus + 3 if n_gpus else 6
+        # Full GPU section: chrome 4 + per-GPU rows + inter-GPU rules. Below
+        # GPU_TWO_COL_MIN the Util and VRAM bars stack, so each GPU costs
+        # THREE rows there, not two — under-counting that was what crushed
+        # the process table at 50 cols.
+        gpu_full = (3 + n_gpus * (3 if self._box_width >= GPU_TWO_COL_MIN else 4)
+                    if n_gpus else 6)
 
         # Inter-section spacing: one blank row between boxes (gap 2) whenever
         # everything fits comfortably; on short terminals drop the blank rows
         # (gap 1) and hand the three reclaimed rows back to the budget.
         # 12 = title rows + memory section in full + the three blank rows.
         cpu_full = 4 + (snapshot['system_data'].get('core_count', 0) + 1) // 2
-        gap = 2 if height >= 12 + cpu_full + gpu_need + proc_min else 1
-        save = 2 - gap
+        gap = 2 if height >= 12 + cpu_full + gpu_full + proc_min else 1
+
+        # Each section gets an ABSOLUTE bottom limit: everything up to the
+        # exact minimum needs of the sections below it. (The old scheme handed
+        # every section a fixed budget measured from the top of the screen, so
+        # a section that ended early — e.g. an empty CPU grid — stranded its
+        # slack and later sections clipped content even though free rows sat
+        # above them.) A section that ends early now hands its slack to the
+        # next one automatically, because the next one starts where the
+        # previous ended. The +2 paddings on cpu/gpu compensate their internal
+        # one-row conservatism so the limit really is the limit.
+        gpu_compact = False
+        gpu_exact = gpu_full
+        # Rows the per-core grid needs at the slimmest cell tier, so the
+        # budget reserves a real grid when one can show EVERY core, and just
+        # the one summary bar row the CPU section falls back to otherwise.
+        cc = snapshot['system_data'].get('core_count', 0)
+        cpu_content = 1
+        if cc > 0:
+            n_micro = cpu_core_columns(self._box_width - 4,
+                                       len(f"Core {max(0, cc - 1)}:") + 1,
+                                       len(f" {100.0:5.1f}%"), 2, cc, 1)
+            grid_rows_min = -(-cc // n_micro)
+            # 2 rows only when a grid can actually show every core in 2;
+            # otherwise the section falls back to the 1-row summary bar.
+            cpu_content = grid_rows_min if grid_rows_min <= 2 else 1
+        if n_gpus and gap == 1 and height < 2 + 4 + 4 + cpu_content + gpu_full + proc_min:
+            # Too short for full GPU rows AND the CPU content: one line per
+            # GPU (name + util + VRAM merged, no separators) buys it back.
+            gpu_compact = True
+            gpu_exact = 4 + n_gpus  # chrome + one row per GPU, no rules
+        while (cpu_content > 0
+               and 2 + 4 + 4 + cpu_content + gpu_exact + proc_min > height):
+            cpu_content -= 1
+
+        mem_h = height - gpu_exact - proc_min - 4 - cpu_content
+        mem_h = max(mem_h, 6)
+        cpu_h = max(height - gpu_exact - proc_min + 2, 1)
+        gpu_h = max(height - proc_min + 2, 1)
 
         # Draw system memory section
-        y = self._draw_memory_section(stdscr, y, x, height - 6 - gpu_need - proc_min + 3 * save, snapshot, self._box_width, gap)
+        y = self._draw_memory_section(stdscr, y, x, mem_h, snapshot, self._box_width, gap)
 
         # Draw CPU section
-        y = self._draw_cpu_section(stdscr, y, x, height - gpu_need - proc_min + 2 * save, snapshot, self._box_width, gap)
+        y = self._draw_cpu_section(stdscr, y, x, cpu_h, snapshot, self._box_width, gap)
 
         # Draw GPU section
-        y = self._draw_gpu_section(stdscr, y, x, height - proc_min + save, snapshot, self._box_width, gap)
+        y = self._draw_gpu_section(stdscr, y, x, gpu_h, snapshot, self._box_width, gap, gpu_compact)
 
         # Draw GPU processes section
         y = self._draw_gpu_processes_section(stdscr, y, x, height, snapshot, self._box_width, gap)

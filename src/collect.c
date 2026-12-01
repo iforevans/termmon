@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <limits.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -315,6 +316,88 @@ static double collect_cpu_temp(void)
 
 #endif /* !__APPLE__ */
 
+/* Physical-core topology via sysfs thread_siblings_list (Linux only).
+ * Fills s->phys_of[0..core_count) + s->phys_count; phys_count stays 0 when
+ * the topology is unknown, which disables the physical-core collapse.
+ * Topology is static, so this runs once and the result is copied along
+ * with every snapshot. */
+static void collect_cpu_topology(SysData *s, int use_cache)
+{
+    static int cached_for = -1;
+    static int cached_n = -1;
+    static short cached_of[MAX_CORES];
+    if (use_cache && cached_for == s->core_count && cached_n >= 0) {
+        s->phys_count = cached_n;
+        memcpy(s->phys_of, cached_of, sizeof s->phys_of);
+        return;
+    }
+    for (int i = 0; i < MAX_CORES; i++)
+        s->phys_of[i] = -1;
+    s->phys_count = 0;
+    if (s->core_count < 1)
+        return;
+#if defined(__linux__)
+    int map[MAX_CORES];
+    for (int i = 0; i < MAX_CORES; i++)
+        map[i] = -1;
+    int next_phys = 0;
+    int ok = 1;
+    for (int cpu = 0; cpu < s->core_count && ok; cpu++) {
+        char path[128];
+        snprintf(path, sizeof path,
+                 "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list",
+                 cpu);
+        FILE *f = fopen(path, "r");
+        if (f == NULL) {
+            ok = 0;
+            break;
+        }
+        char buf[256];
+        if (fgets(buf, sizeof buf, f) == NULL) {
+            fclose(f);
+            ok = 0;
+            break;
+        }
+        fclose(f);
+        /* "0,40" or "0-1": use the smallest sibling as the group key */
+        int min_sib = INT_MAX;
+        const char *p = buf;
+        while (*p) {
+            if (*p >= '0' && *p <= '9') {
+                int v = 0;
+                while (*p >= '0' && *p <= '9')
+                    v = v * 10 + (*p++ - '0');
+                if (v < min_sib)
+                    min_sib = v;
+            } else
+                p++;
+        }
+        if (min_sib == INT_MAX) {
+            ok = 0;
+            break;
+        }
+        if (map[min_sib] < 0) {
+            if (next_phys >= MAX_CORES) {
+                ok = 0;
+                break;
+            }
+            map[min_sib] = next_phys++;
+        }
+        map[cpu] = map[min_sib];
+    }
+    if (!ok)
+        return;
+    s->phys_count = next_phys;
+    for (int i = 0; i < s->core_count; i++)
+        s->phys_of[i] = (short)map[i];
+    cached_for = s->core_count;
+    cached_n = next_phys;
+    memcpy(cached_of, s->phys_of, sizeof s->phys_of);
+#else
+    (void)s;
+#endif
+}
+
 void collect_sys(SysData *s)
 {
 #if defined(__APPLE__)
@@ -325,6 +408,7 @@ void collect_sys(SysData *s)
 #else
     cpu_pct_fill(s);
     collect_mem_swap(s);
+    collect_cpu_topology(s, 1);
     double t = collect_cpu_temp();
     s->has_temp = t >= 0.0;
     s->cpu_temp = t >= 0.0 ? t : 0.0;
@@ -1449,6 +1533,8 @@ int stats_load_fixture(Stats *st, const char *path)
 
     SysData s;
     memset(&s, 0, sizeof s);
+    for (int i = 0; i < MAX_CORES; i++)
+        s.phys_of[i] = -1;
     double cores[MAX_CORES];
     memset(cores, 0, sizeof cores);
     int max_core = -1;
@@ -1500,6 +1586,16 @@ int stats_load_fixture(Stats *st, const char *path)
                 cores[idx] = pct;
                 if (idx > max_core)
                     max_core = idx;
+            }
+        } else if (fixture_kw(line, "PHYS", &rest)) {
+            /* PHYS <logical> <physical>: frozen SMT topology for golden and
+             * PTY tests (absent = topology unknown = never auto-collapse). */
+            int idx, p;
+            if (sscanf(rest, "%d %d", &idx, &p) == 2 && idx >= 0 &&
+                idx < MAX_CORES && p >= 0 && p < MAX_CORES) {
+                s.phys_of[idx] = (short)p;
+                if (p + 1 > s.phys_count)
+                    s.phys_count = p + 1;
             }
         } else if (fixture_kw(line, "GPU", &rest)) {
             char tmp[512];

@@ -197,10 +197,16 @@ MemSegs mem_segments(const SysData *s)
  * So: start from what the width allows (2 columns if they fit), then add
  * columns while the rows do not fit the height budget and the width still
  * fits another cell. First pass keeps the normal cell (full "Core 79:"
- * label + a usable bar + percentage); if the rows still do not fit, two
- * slimmer passes follow, matching the two degrade stages core_cell applies
- * to tight cells: bare "79:" label (4) with the decimal percentage, then —
- * only as a last resort — an integer percentage (" 13%", 5). */
+ * label + a usable bar + percentage); if the rows still do not fit, four
+ * slimmer passes follow, matching the degrade stages core_cell applies to
+ * tight cells: bare "79:" label (4) with the decimal percentage, then an
+ * integer percentage (" 13%", 5), then a bare "79:" label + bar with the
+ * percentage dropped entirely, and — only as a last resort — a micro cell
+ * that is just the integer percentage ("23%", 3: no label, no bar) so a
+ * wide-but-short terminal can still pack every core into a couple of rows.
+ * If even that cannot reach avail_rows the width simply caps the columns and
+ * the last row(s) clip; only the final cores are hidden, never middle
+ * slices. */
 int cpu_core_columns(int content_width, int label_width, int pct_len,
                      int gap_width, int core_count, int avail_rows)
 {
@@ -208,11 +214,17 @@ int cpu_core_columns(int content_width, int label_width, int pct_len,
     int slim_label = label_width < 4 ? label_width : 4;
     int slim_cell = slim_label + MIN_BAR_WIDTH + pct_len;
     int int_cell = slim_label + MIN_BAR_WIDTH + 5; /* " %3.0f%%" => 5 */
+    int bar_cell = slim_label + MIN_BAR_WIDTH;     /* no percentage at all */
+    int micro_cell = 3;                            /* bare "23%", no label/bar */
     int n_cols = content_width >= full_cell * 2 + gap_width ? 2 : 1;
     if (avail_rows < 1)
         avail_rows = 1;
-    for (int tier = 0; tier < 3; tier++) {
-        int cell = tier == 0 ? full_cell : (tier == 1 ? slim_cell : int_cell);
+    for (int tier = 0; tier < 5; tier++) {
+        int cell = tier == 0   ? full_cell
+                   : tier == 1 ? slim_cell
+                   : tier == 2 ? int_cell
+                   : tier == 3 ? bar_cell
+                               : micro_cell;
         while (n_cols < MAX_CORE_COLS &&
                (core_count + n_cols - 1) / n_cols > avail_rows &&
                content_width >= cell * (n_cols + 1) + gap_width * n_cols)

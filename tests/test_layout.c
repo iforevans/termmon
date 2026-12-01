@@ -240,9 +240,12 @@ static void test_cpu_core_columns(void)
         * hid cores 17-26/44-53/71-79; 5 cols x 16 rows shows all 80 */
     CHECK(cpu_core_columns(116, 9, 7, 2, 80, 25) == 4); /* 20 rows fit 25 */
     CHECK(cpu_core_columns(116, 9, 7, 2, 80, 40) == 2); /* roomy: wide bars */
-    CHECK(cpu_core_columns(116, 9, 7, 2, 80, 10) == 7); /* full tier caps at
-        * 5 cols (6x21+10=136>116); slim (16) adds a 6th, int-pct (14) a 7th */
-    CHECK(cpu_core_columns(116, 9, 7, 2, 80, 1) == 7);  /* best effort      */
+    CHECK(cpu_core_columns(116, 9, 7, 2, 80, 10) == 8); /* full tier caps at
+        * 5 cols (6x21+10=136>116); slim (16) adds a 6th, int-pct (14) a 7th,
+        * bar-only (9) an 8th */
+    CHECK(cpu_core_columns(116, 9, 7, 2, 80, 1) == 23); /* best effort:
+        * micro cells ("23%") keep growing to what the width allows
+        * (23 cells + 22 gaps = 113 <= 116), never past MAX_CORE_COLS */
     CHECK(cpu_core_columns(116, 9, 7, 2, 80, 13) == 7); /* live 132x44 w/ 2
                                                            GPUs: all 80 fit  */
 
@@ -252,8 +255,10 @@ static void test_cpu_core_columns(void)
     CHECK(cpu_core_columns(106, 9, 7, 2, 16, 5) == 4);  /* 3 cols would
                                                            clip 4 cores    */
 
-    /* too narrow for two cells even int-pct (2x14+2=30 > 24): single column */
-    CHECK(cpu_core_columns(24, 9, 7, 2, 16, 4) == 1);
+    /* too narrow for two int-pct cells (2x14+2=30 > 24) but two bar-only
+     * cells (2x9+2=20) fit: single column would clip, two do not. The micro
+     * tier then grows to 4 cols so all 16 cores fit 4 rows (" 23%" cells) */
+    CHECK(cpu_core_columns(24, 9, 7, 2, 16, 4) == 4);
 
     /* column cap protects the draw arrays regardless of width/count */
     CHECK(cpu_core_columns(170, 9, 7, 2, 256, 1) == MAX_CORE_COLS);
