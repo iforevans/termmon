@@ -7,7 +7,7 @@ Originally created to solve the problem of monitoring CPU/system RAM/swap and GP
 ## Features
 
 - **System Memory**: One stacked RAM bar with non-overlapping Used / Cache / Free segments (GB legend inline), so the ~90 GB hiding in buffers/file-cache is visible; Total + the kernel's Available shown separately, plus a swap bar
-- **CPU Usage**: Overall and per-core real-time utilization — cores pack into up to 24 columns sized by width AND height (full cells, slim numbered cells, or bare percentages as space runs out) so every core stays visible (verified on a 2-socket 80-thread box); when even the tightest grid cannot fit, the box collapses to one honest overall-usage bar instead of showing half the cores
+- **CPU Usage**: Overall and per-core real-time utilization — cores pack into up to 24 columns sized by width AND height (full cells, slim numbered cells, or bare percentages as space runs out) so every core stays visible (verified on a 2-socket 80-thread box); when even the tightest grid cannot fit, the box collapses to one honest row — one aggregate bar per CPU socket (CPU0/CPU1/…) on multi-socket machines, otherwise a single overall bar — instead of showing half the cores
 - **CPU Temperature**: Package temperature (°C) via psutil sensor detection
 - **NVIDIA GPU Monitoring**: VRAM usage, GPU utilization, temperature, power draw
 - **GPU Process Tracking**: Top 5 active GPU compute processes (nvtop-style)
@@ -82,7 +82,7 @@ The layout is **fully responsive** — it reflows to whatever size your terminal
 At 80 columns, the RAM bar is stacked (Used/Cache/Free) with the legend inline, cores run in two columns, and Util/VRAM take their own rows:
 
 ```
-  termmon 1.27.0 - System Monitor |          | q:quit r:rate h:help
+  termmon 1.28.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
 
   ┌────────────────────────────────────────────────────────────────────────────┐
   │ SYSTEM MEMORY                                                              │
@@ -127,7 +127,7 @@ At 80 columns, the RAM bar is stacked (Used/Cache/Free) with the legend inline, 
 Shrink to 50 columns and the box narrows with the terminal, bars shorten, cores degrade to bare percentages, each GPU condenses to a single line with an inline util mini bar, and the footer compacts — no wrapping, no overwritten content:
 
 ```
-  termmon 1.27.0 |
+  termmon 1.28.0 | 14:32:07
 
   ┌──────────────────────────────────────────────┐
   │ SYSTEM MEMORY                                │
@@ -158,7 +158,7 @@ Shrink to 50 columns and the box narrows with the terminal, bars shorten, cores 
 On short terminals (Termius on an iPad, 34 rows here) the blank rows between sections disappear and the cores pack into three narrower columns, so every core stays visible while the GPU process table keeps its space:
 
 ```
-  termmon 1.27.0 - System Monitor |          | q:quit r:rate h:help
+  termmon 1.28.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
 
   ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
   │ SYSTEM MEMORY                                                                                            │
@@ -198,7 +198,7 @@ On a many-thread machine — here 2 sockets × 20 cores / 40 threads = 80 logica
 
 ```
  --- /home/iforevans/dev/termmon/termmon at 120x44 ---
-  termmon 1.27.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
+  termmon 1.28.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
 
   ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
   │ SYSTEM MEMORY                                                                                                      │
@@ -244,11 +244,11 @@ On a many-thread machine — here 2 sockets × 20 cores / 40 threads = 80 logica
   Refresh: 1s | q:quit r:rate h:help ←/→:process scroll
 ```
 
-The same 80-thread box squeezed to 26 rows shows the short-terminal fallbacks: a full core grid can never fit at this height, so the CPU box collapses to a single overall-usage bar rather than drawing a grid with cores missing; each GPU drops to one line with inline util/VRAM mini bars; the memory box and the process table still render in full:
+The same 80-thread box squeezed to 26 rows shows the short-terminal fallbacks: a full core grid can never fit at this height, so the CPU box collapses to a single row — on this 2-socket machine one aggregate bar per CPU (CPU0/CPU1; the overall figure stays in the box title), on a single-socket machine one overall bar — rather than drawing a grid with cores missing; each GPU drops to one line with inline util/VRAM mini bars; the memory box and the process table still render in full:
 
 ```
  --- /home/iforevans/dev/termmon/termmon at 115x26 ---
-  termmon 1.27.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
+  termmon 1.28.0 - System Monitor | 14:32:07 | q:quit r:rate h:help
 
   ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
   │ SYSTEM MEMORY                                                                                                 │
@@ -258,7 +258,7 @@ The same 80-thread box squeezed to 26 rows shows the short-terminal fallbacks: a
   ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
   │ CPU: 80 Cores | Usage: 23.4% | Temp: 46°C                                                                     │
   │───────────────────────────────────────────────────────────────────────────────────────────────────────────────│
-  │ CPU: ████░░░░░░░░░░░░░░░░  23.4%                                                                              │
+  │ CPU0: █████████░░░░░░░░░░░  46.5% | CPU1: █████████░░░░░░░░░░░  49.0%                                         │
   └───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
   ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
   │ GPUs                                                                                                          │
@@ -316,7 +316,7 @@ Below ~24 columns termmon shows a "Terminal too small" notice rather than render
 - **Memory Stats**: Linux reads `/proc/meminfo` directly — `Cache = Buffers + Cached + SReclaimable`, `Used = Total − Free − Cache` (so Used + Cache + Free == Total); `MemAvailable` is shown beside the bar, never as a segment. macOS reads `hw.memsize` + `host_statistics64` — `Used = active + wired`, `Free = free_count`, cache absorbs the remainder (mirrors psutil's macOS accounting, verified against it). Other platforms use psutil (its Linux `.cached` already folds in SReclaimable, so mixing both would double-count)
 - **Process Info**: Linux parses `/proc/[pid]/{stat,status,cmdline}` with jiffies-delta CPU%; macOS uses `libproc`/`proc_pidinfo` with mach-tick delta CPU% (top-N by host RSS as the UMA proxy for GPU activity); Python uses psutil.Process()
 - **Refresh Rate**: 1 second by default — launch with `-i`/`--interval SECONDS` (0.5–60), or cycle presets (0.5/1/2/5/10/30/60s) live with the `r` key
-- **Layout**: Adaptive box width (`min(120, terminal_width - 2)`), computed bar widths, and per-section two-column/single-column breakpoints. Vertical space is handed out by absolute bottom limits: each section may use everything down to the exact minimum its lower neighbours still need, so slack is never stranded between boxes. The per-core grid packs into up to 24 columns chosen from *both* width and height across five cell tiers (full `Core 79:` cells → bare-label slim cells → integer percentages → no bar → bare percentages); when even the micro grid cannot fit the rows left, the CPU box shows one overall-usage bar instead of clipping the grid. On short terminals each GPU renders as one line with inline util/VRAM mini bars (the drop-to-fit order under pressure: Power, then Temp, then VRAM). All drawing goes through a single bounds-clipping `_safe_addstr()` helper
+- **Layout**: Adaptive box width (`min(120, terminal_width - 2)`), computed bar widths, and per-section two-column/single-column breakpoints. Vertical space is handed out by absolute bottom limits: each section may use everything down to the exact minimum its lower neighbours still need, so slack is never stranded between boxes. The per-core grid packs into up to 24 columns chosen from *both* width and height across five cell tiers (full `Core 79:` cells → bare-label slim cells → integer percentages → no bar → bare percentages); when even the micro grid cannot fit the rows left, the CPU box shows one row instead of clipping the grid: on multi-socket boxes (topology from sysfs `physical_package_id`, or `PKG` fixture lines) that row is one aggregate bar per socket — all sockets or none, the overall figure stays in the box title; otherwise it is the overall usage bar. On short terminals each GPU renders as one line with inline util/VRAM mini bars (the drop-to-fit order under pressure: Power, then Temp, then VRAM). All drawing goes through a single bounds-clipping `_safe_addstr()` helper
 - **Resize handling**: `SIGWINCH` triggers a kernel `TIOCGWINSZ` query (not the stale curses `getmaxyx()` cache), then `resizeterm()` + `clear()`
 
 ## Testing
@@ -354,6 +354,11 @@ python3 tests/test_pty_layout.py --show 80
 The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…`) and diffs the pyte-parsed screen row-for-row — the strongest guarantee the port is behaviourally identical. **The Python oracle is frozen at v1.27.0**: these harnesses pin C behaviour to it from here on; if a future C layout change intentionally diverges, update or retire the golden comparison rather than editing `termmon.py`. The mock suite asserts no write lands outside the terminal grid and that box edges stay consistent. The PTY suite is the one that catches resize bugs — a mock harness never fires `SIGWINCH`, so it cannot detect stale curses geometry.
 
 ## Development Timeline
+
+### v1.28.0 (2026-12-01) — first C-only release (Python stays at 1.27.0)
+- **Per-socket CPU summary line**: the single-row CPU fallback (v1.27.0) had room to spare on wide terminals, so on multi-socket boxes it now shows one aggregate bar per CPU socket (`CPU0: <bar> <pct> | CPU1: …`) instead of a single overall bar — each bar the mean usage of that socket's logical cores, colored like the old total bar; the overall figure was already in the box title, so no third bar is needed. Sockets come from sysfs `physical_package_id` (collected once, cached with the SMT topology) or `PKG <logical> <socket>` fixture lines. All-or-nothing like the core grid: if every socket can't get a 4-block bar the indicators drop entirely and the row is the plain aggregate; single-socket machines are unchanged.
+- **Frozen-oracle accommodation**: the golden harness now blanks the title's version number (like the clock), so C releases can move ahead of the frozen v1.27.0 Python oracle without breaking byte-parity. The parity fixtures carry no `PKG` lines, so the new socket path stays pixel-identical C-vs-Python wherever both render.
+- All six harnesses green; live-verified on the 2-socket / 80-thread box at 115×26 and 80×26 (bar tier shrinks 8→4 as width tightens).
 
 ### v1.27.0 (2026-12-01) — **last release mirrored in the Python reference**
 - **Short-terminal redesign** (verified live on the 80-thread / 2×A6000 box at its real 115×26 terminal, where the CPU box used to render empty): the per-section height budgets in `draw()` were replaced by absolute bottom limits — every section may draw down to the exact minimum the sections below still need, and a section that ends early passes its slack on automatically. This alone reclaimed the stranded rows that had been starving the CPU and GPU boxes.

@@ -64,6 +64,15 @@ PROC 54321|iforevan|39506.0|7768.0|12.0|llama-server --host 127.0.0.1 --port 808
 """
 
 CLOCK = re.compile(r'\d{2}:\d{2}(?::\d{1,2})?')
+# The Python oracle is FROZEN at v1.27.0 while the C port keeps releasing,
+# so the title's version number legitimately lags; blank it like the clock
+# to keep the harness a pure layout comparison.
+VERSION = re.compile(r'(?<=termmon )\d+\.\d+\.\d+')
+
+
+def _mask(line):
+    line = CLOCK.sub(lambda m: ' ' * len(m.group()), line)
+    return VERSION.sub(lambda m: ' ' * len(m.group()), line)
 
 
 def _fixture_path():
@@ -143,8 +152,7 @@ def screen_of(data, cols, rows):
     screen = pyte.Screen(cols, rows)
     stream = pyte.Stream(screen)
     stream.feed(data.decode('utf-8', errors='replace'))
-    return [CLOCK.sub(lambda m: ' ' * len(m.group()), line)
-            for line in screen.display]
+    return [_mask(line) for line in screen.display]
 
 
 def compare(cols, rows, show=False):

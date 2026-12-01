@@ -316,24 +316,31 @@ static double collect_cpu_temp(void)
 
 #endif /* !__APPLE__ */
 
-/* Physical-core topology via sysfs thread_siblings_list (Linux only).
- * Fills s->phys_of[0..core_count) + s->phys_count; phys_count stays 0 when
- * the topology is unknown, which disables the physical-core collapse.
- * Topology is static, so this runs once and the result is copied along
- * with every snapshot. */
+/* Physical-core and socket topology via sysfs (Linux only).
+ * Fills s->phys_of[0..core_count) + s->phys_count and
+ * s->pkg_of[0..core_count) + s->pkg_count; a count of 0 means the
+ * topology is unknown. Topology is static, so this runs once and the
+ * result is copied along with every snapshot. */
 static void collect_cpu_topology(SysData *s, int use_cache)
 {
     static int cached_for = -1;
     static int cached_n = -1;
+    static int cached_np = -1;
     static short cached_of[MAX_CORES];
+    static short cached_pk[MAX_CORES];
     if (use_cache && cached_for == s->core_count && cached_n >= 0) {
         s->phys_count = cached_n;
         memcpy(s->phys_of, cached_of, sizeof s->phys_of);
+        s->pkg_count = cached_np;
+        memcpy(s->pkg_of, cached_pk, sizeof s->pkg_of);
         return;
     }
-    for (int i = 0; i < MAX_CORES; i++)
+    for (int i = 0; i < MAX_CORES; i++) {
         s->phys_of[i] = -1;
+        s->pkg_of[i] = -1;
+    }
     s->phys_count = 0;
+    s->pkg_count = 0;
     if (s->core_count < 1)
         return;
 #if defined(__linux__)
@@ -390,6 +397,45 @@ static void collect_cpu_topology(SysData *s, int use_cache)
     s->phys_count = next_phys;
     for (int i = 0; i < s->core_count; i++)
         s->phys_of[i] = (short)map[i];
+
+    /* Sockets via physical_package_id, compacted by first appearance so
+     * labels read CPU0/CPU1/... The per-socket summary bars are the only
+     * consumer, so failure here just leaves pkg_count at 0. */
+    {
+        int pmap[MAX_CORES];
+        for (int i = 0; i < MAX_CORES; i++)
+            pmap[i] = -1;
+        int next_pkg = 0;
+        int okp = 1;
+        for (int cpu = 0; cpu < s->core_count && okp; cpu++) {
+            char path[128];
+            snprintf(path, sizeof path,
+                     "/sys/devices/system/cpu/cpu%d/topology/"
+                     "physical_package_id",
+                     cpu);
+            FILE *f = fopen(path, "r");
+            int pkg = -1;
+            if (f == NULL) {
+                okp = 0;
+                break;
+            }
+            if (fscanf(f, "%d", &pkg) != 1 || pkg < 0 || pkg >= MAX_CORES)
+                okp = 0;
+            fclose(f);
+            if (!okp)
+                break;
+            if (pmap[pkg] < 0)
+                pmap[pkg] = next_pkg++;
+            s->pkg_of[cpu] = (short)pmap[pkg];
+        }
+        if (okp)
+            s->pkg_count = next_pkg;
+        else
+            for (int i = 0; i < MAX_CORES; i++)
+                s->pkg_of[i] = -1;
+        cached_np = okp ? next_pkg : 0;
+        memcpy(cached_pk, s->pkg_of, sizeof s->pkg_of);
+    }
     cached_for = s->core_count;
     cached_n = next_phys;
     memcpy(cached_of, s->phys_of, sizeof s->phys_of);
@@ -1533,8 +1579,10 @@ int stats_load_fixture(Stats *st, const char *path)
 
     SysData s;
     memset(&s, 0, sizeof s);
-    for (int i = 0; i < MAX_CORES; i++)
+    for (int i = 0; i < MAX_CORES; i++) {
         s.phys_of[i] = -1;
+        s.pkg_of[i] = -1;
+    }
     double cores[MAX_CORES];
     memset(cores, 0, sizeof cores);
     int max_core = -1;
@@ -1596,6 +1644,16 @@ int stats_load_fixture(Stats *st, const char *path)
                 s.phys_of[idx] = (short)p;
                 if (p + 1 > s.phys_count)
                     s.phys_count = p + 1;
+            }
+        } else if (fixture_kw(line, "PKG", &rest)) {
+            /* PKG <logical> <socket>: frozen socket topology; >= 2 sockets
+             * enables the per-socket bars on the CPU summary line. */
+            int idx, k;
+            if (sscanf(rest, "%d %d", &idx, &k) == 2 && idx >= 0 &&
+                idx < MAX_CORES && k >= 0 && k < MAX_CORES) {
+                s.pkg_of[idx] = (short)k;
+                if (k + 1 > s.pkg_count)
+                    s.pkg_count = k + 1;
             }
         } else if (fixture_kw(line, "GPU", &rest)) {
             char tmp[512];

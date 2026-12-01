@@ -537,17 +537,79 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
     y += 1;
 
     if (summary) {
-        /* One honest row: overall usage bar + percentage. The box title
-         * already carries temp/load, so nothing else goes here and the bar
-         * gets the whole remaining width. */
+        /* One honest row. On a multi-socket box it shows the aggregate of
+         * each CPU (socket) side by side — the single overall figure stays
+         * in the box title, so no third total bar here. Otherwise the row
+         * is the overall usage bar. Socket bars are all-or-nothing: if
+         * every socket cannot get a usable bar, fall back to the plain
+         * aggregate rather than a partial set. */
         if (y < height - 3) {
             char pct_info[32];
             snprintf(pct_info, sizeof pct_info, " %5.1f%%", cpu_pct);
-            int bar_w = bar_width(bw, 0, 7 + (int)strlen(pct_info) + 1);
+
+            int n_sock = s->pkg_count;
+            double spct[8];
+            int show_sock = n_sock >= 2 &&
+                            n_sock <= (int)(sizeof spct / sizeof spct[0]);
+            if (show_sock && core_count > 0) {
+                double sum[8] = { 0 };
+                int cnt[8] = { 0 };
+                for (int i = 0; i < core_count; i++) {
+                    int g = s->pkg_of[i];
+                    if (g >= 0 && g < n_sock) {
+                        sum[g] += s->per_core[i];
+                        cnt[g]++;
+                    }
+                }
+                for (int g = 0; g < n_sock; g++) {
+                    if (cnt[g] == 0) {
+                        show_sock = 0;
+                        break;
+                    }
+                    spct[g] = sum[g] / (double)cnt[g];
+                }
+            }
+            int sock_bar = 0;
+            if (show_sock) {
+                /* " CPU0: <bar> <pct>" + " | CPU1: <bar> <pct>" ...
+                 * first label has no " | " prefix; probe carries the
+                 * worst-case digit count for the later ones. */
+                char probe[32];
+                snprintf(probe, sizeof probe, " | CPU%d: ", n_sock - 1);
+                int fixed = 2 + 6 + 7 + (n_sock - 1) * ((int)strlen(probe) + 7);
+                for (int tryb = BAR_WIDTH; tryb >= 4; tryb -= 2) {
+                    if (fixed + n_sock * tryb <= bw - 1) {
+                        sock_bar = tryb;
+                        break;
+                    }
+                }
+                if (sock_bar == 0)
+                    show_sock = 0;
+            }
+
             blank_row(scr, y, x, bw, right_edge);
-            safe_addstr(scr, y, x, "│ CPU:", 0, right_edge);
-            draw_bar(scr, y, x + 7, cpu_pct, bar_w, COLOR_CPU, border_x);
-            safe_addstr(scr, y, x + 7 + bar_w, pct_info, 0, border_x);
+            if (show_sock) {
+                int cx = x + 2;
+                for (int g = 0; g < n_sock; g++) {
+                    char seg[32];
+                    snprintf(seg, sizeof seg, g ? " | CPU%d: " : "CPU%d: ",
+                             g);
+                    safe_addstr(scr, y, cx, seg, 0, border_x);
+                    cx += (int)strlen(seg);
+                    draw_bar(scr, y, cx, spct[g], sock_bar, COLOR_CPU,
+                             border_x);
+                    cx += sock_bar;
+                    snprintf(seg, sizeof seg, " %5.1f%%", spct[g]);
+                    safe_addstr(scr, y, cx, seg, 0, border_x);
+                    cx += (int)strlen(seg);
+                }
+            } else {
+                int bar_w =
+                    bar_width(bw, 0, 7 + (int)strlen(pct_info) + 1);
+                safe_addstr(scr, y, x, "│ CPU:", 0, right_edge);
+                draw_bar(scr, y, x + 7, cpu_pct, bar_w, COLOR_CPU, border_x);
+                safe_addstr(scr, y, x + 7 + bar_w, pct_info, 0, border_x);
+            }
             safe_addstr(scr, y, border_x, "│", 0, right_edge);
             y += 1;
         }

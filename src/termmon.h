@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.27.0"
+#define TERMMON_VERSION "1.28.0"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -48,6 +48,8 @@ typedef struct {
     int core_count;      /* logical cores (threads) sampled */
     int phys_count;      /* physical cores; 0 = topology unknown (never collapse) */
     short phys_of[MAX_CORES]; /* logical -> physical index, -1 unknown */
+    int pkg_count;       /* CPU sockets; 0 = topology unknown */
+    short pkg_of[MAX_CORES]; /* logical -> socket index, -1 unknown */
     double per_core[MAX_CORES];
 } SysData;
 
