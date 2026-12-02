@@ -248,6 +248,15 @@ static void test_cpu_core_columns(void)
         * (23 cells + 22 gaps = 113 <= 116), never past MAX_CORE_COLS */
     CHECK(cpu_core_columns(116, 9, 7, 2, 80, 13) == 7); /* live 132x44 w/ 2
                                                            GPUs: all 80 fit  */
+    /* same case at the bar tier: the fewest-fit plan is 7 cols x 14-wide
+     * cells ("79:" + 6-bar + " 23%"), all 80 cores in 12 rows; the plan is
+     * rejected only when no split can keep label + 5-wide bar on every cell
+     * (below 7 cols 13 rows cannot hold 80 cores, at 8 cols the 132-wide
+     * box would have to micro-degrade) */
+    CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 13) == 7);
+    CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 11) == 8);
+    CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 7) == 0);
+    CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 40) == 2);
 
     /* 16-core regression: old ladder was 2 cols, 3 only under pressure */
     CHECK(cpu_core_columns(106, 9, 7, 2, 16, 8) == 2);  /* 8 rows fit      */

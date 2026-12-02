@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.28.0"
+#define TERMMON_VERSION "1.29.0"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -132,6 +132,8 @@ typedef struct {
 MemSegs mem_segments(const SysData *s);
 int cpu_core_columns(int content_width, int label_width, int pct_len,
                      int gap_width, int core_count, int avail_rows);
+int cpu_core_columns_bar_tier(int content_width, int label_width, int pct_len,
+                              int gap_width, int core_count, int avail_rows);
 int proc_command(char *dst, size_t cap, const GpuProc *p);
 int gpu_process_fixed_prefix(char *dst, size_t cap, const GpuProc *p);
 int gpu_process_header(char *dst, size_t cap);

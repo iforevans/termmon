@@ -206,31 +206,77 @@ MemSegs mem_segments(const SysData *s)
  * wide-but-short terminal can still pack every core into a couple of rows.
  * If even that cannot reach avail_rows the width simply caps the columns and
  * the last row(s) clip; only the final cores are hidden, never middle
- * slices. */
+ * slices.
+ *
+ * The renderer does NOT plan with this: it uses cpu_core_columns_bar_tier(),
+ * which never lets the ladder reach the micro tier (see below). */
+/* Cell widths for the five core_cell() degrade stages, widest first. */
+#define TIER_BAR 3 /* last tier that still renders a real bar */
+static void core_cell_tiers(int label_width, int pct_len, int tiers[5])
+{
+    int slim_label = label_width < 4 ? label_width : 4;
+    tiers[0] = label_width + MIN_BAR_WIDTH + pct_len; /* full label + bar + pct */
+    tiers[1] = slim_label + MIN_BAR_WIDTH + pct_len;  /* "79:" + bar + 23.4%   */
+    tiers[2] = slim_label + MIN_BAR_WIDTH + 5;        /* "79:" + bar + " 23%"  */
+    tiers[3] = slim_label + MIN_BAR_WIDTH;            /* "79:" + bar           */
+    tiers[4] = 3; /* micro: bare "23%", no label/bar                          */
+}
+
+/* Columns a cell tier supports in this width: with n columns draw() splits
+ * the content into floor((content - gaps) / n) (odd remainders widen the
+ * RIGHT cells), so the binding cell is the LEFTMOST one. */
+static int columns_for_cell(int content_width, int cell, int gap_width)
+{
+    if (cell <= 0 || content_width < cell)
+        return 0;
+    int n = (content_width + gap_width) / (cell + gap_width);
+    return n < 1 ? 1 : n;
+}
+
 int cpu_core_columns(int content_width, int label_width, int pct_len,
                      int gap_width, int core_count, int avail_rows)
 {
-    int full_cell = label_width + MIN_BAR_WIDTH + pct_len;
-    int slim_label = label_width < 4 ? label_width : 4;
-    int slim_cell = slim_label + MIN_BAR_WIDTH + pct_len;
-    int int_cell = slim_label + MIN_BAR_WIDTH + 5; /* " %3.0f%%" => 5 */
-    int bar_cell = slim_label + MIN_BAR_WIDTH;     /* no percentage at all */
-    int micro_cell = 3;                            /* bare "23%", no label/bar */
-    int n_cols = content_width >= full_cell * 2 + gap_width ? 2 : 1;
+    int tiers[5];
+    core_cell_tiers(label_width, pct_len, tiers);
+    int n_cols = content_width >= tiers[0] * 2 + gap_width ? 2 : 1;
     if (avail_rows < 1)
         avail_rows = 1;
-    for (int tier = 0; tier < 5; tier++) {
-        int cell = tier == 0   ? full_cell
-                   : tier == 1 ? slim_cell
-                   : tier == 2 ? int_cell
-                   : tier == 3 ? bar_cell
-                               : micro_cell;
-        while (n_cols < MAX_CORE_COLS &&
-               (core_count + n_cols - 1) / n_cols > avail_rows &&
-               content_width >= cell * (n_cols + 1) + gap_width * n_cols)
+    for (int tier = 1; tier < 5; tier++) {
+        int cap = columns_for_cell(content_width, tiers[tier], gap_width);
+        if (cap > MAX_CORE_COLS)
+            cap = MAX_CORE_COLS;
+        while (n_cols < cap &&
+               (core_count + n_cols - 1) / n_cols > avail_rows)
             n_cols++;
     }
     return n_cols;
+}
+
+/* Grid viability gate for the renderer: the column count of the best grid
+ * in which every cell keeps a real bar — a leftmost cell at least as wide
+ * as the bar tier ("79:" + MIN_BAR_WIDTH), so core_cell() can never fall
+ * through to the micro "23%" cell — and every core fits within avail_rows.
+ * Returns 0 when that is impossible; the caller must then draw the summary
+ * bar. A wall of unlabeled percentages reads as broken (user report,
+ * 132x38 iPad): with real bars starved away, one honest bar per socket is
+ * the better picture. The grid is otherwise all-or-nothing: never clipped
+ * mid-cores. */
+int cpu_core_columns_bar_tier(int content_width, int label_width, int pct_len,
+                              int gap_width, int core_count, int avail_rows)
+{
+    int tiers[5];
+    core_cell_tiers(label_width, pct_len, tiers);
+    int cap = columns_for_cell(content_width, tiers[TIER_BAR], gap_width);
+    if (cap > MAX_CORE_COLS)
+        cap = MAX_CORE_COLS;
+    if (cap < 1)
+        return 0;
+    if (avail_rows < 1)
+        avail_rows = 1;
+    int n = (core_count + avail_rows - 1) / avail_rows;
+    if (n < 2 && content_width >= tiers[0] * 2 + gap_width)
+        n = 2;
+    return n <= cap ? n : 0;
 }
 
 static const char *basename_of(const char *s)

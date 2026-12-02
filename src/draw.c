@@ -510,11 +510,15 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
     /* A cell needs label + a usable bar + percentage. Pack cores into as many
      * columns as the width allows; when the current columns' rows would not
      * fit the height we were given, add (shorter) columns so no core row is
-     * ever clipped out of existence — see cpu_core_columns(). */
-    int n_cols = cpu_core_columns(content_width, label_width, pct_len,
-                                  gap_width, core_count, avail_rows);
-    int rows = (core_count + n_cols - 1) / n_cols;
-    int summary = core_count > 0 && rows > avail_rows;
+     * ever clipped out of existence — see cpu_core_columns(). The grid only
+     * earns its rows if EVERY core can show a real bar cell: if the plan
+     * would have to fall back to micro "23%" cells (no label, no bar) the
+     * box shows the summary row instead — a wall of bare percentages is the
+     * "broken layout" reading the fallback exists to avoid. */
+    int n_cols = cpu_core_columns_bar_tier(content_width, label_width, pct_len,
+                                           gap_width, core_count, avail_rows);
+    int rows = n_cols > 0 ? (core_count + n_cols - 1) / n_cols : 0;
+    int summary = core_count > 0 && (rows == 0 || rows > avail_rows);
 
     if (s->has_temp)
         snprintf(title, sizeof title,
@@ -1113,7 +1117,9 @@ void draw(App *app, WINDOW *scr)
     int gpu_exact = gpu_full;
     /* Rows the per-core grid needs at the slimmest cell tier, so the budget
      * reserves a real grid when one can show EVERY core, and just the one
-     * summary bar row the CPU section falls back to otherwise. */
+     * summary bar row the CPU section falls back to otherwise. (v1.28
+     * semantics kept verbatim: the golden parity with the frozen oracle
+     * rides on this number.) */
     int cc = snap.sys.core_count > MAX_CORES ? MAX_CORES : snap.sys.core_count;
     int probe_w = cc > 1 ? cc - 1 : 0;
     char probe[64];
