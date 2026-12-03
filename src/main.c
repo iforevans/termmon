@@ -140,6 +140,13 @@ int main(int argc, char **argv)
     init_pair(COLOR_POPUP, COLOR_WHITE, COLOR_BLUE);
     init_pair(COLOR_MEM_CACHE, COLOR_CYAN, -1);
     init_pair(COLOR_MEM_FREE, COLOR_WHITE, -1);
+    /* Bar heat gradient. Orange is not in the base 8-color palette; use
+     * xterm color 208 when the terminal has 256 colors, else fall back to
+     * yellow (bold keeps the tiers distinguishable on 8-color terms). */
+    init_pair(COLOR_BAR_LO, COLOR_GREEN, -1);
+    init_pair(COLOR_BAR_MID, COLOR_YELLOW, -1);
+    init_pair(COLOR_BAR_HIGH, COLORS >= 256 ? 208 : COLOR_YELLOW, -1);
+    init_pair(COLOR_BAR_CRIT, COLOR_RED, -1);
     cbreak();
     noecho();
     keypad(scr, TRUE);

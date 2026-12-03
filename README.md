@@ -13,7 +13,7 @@ Originally created to solve the problem of monitoring CPU/system RAM/swap and GP
 - **GPU Process Tracking**: Top 5 active GPU compute processes (nvtop-style)
   - Shows PID, user, GPU memory, host memory, and command
   - Sorted by VRAM usage (descending)
-- **Color-coded progress bars**: Visual feedback for resource usage
+- **Color-coded progress bars**: CPU/GPU utilisation bars use a four-tier heat gradient (green → yellow → orange → red) so saturation is readable at a glance
 - **Fully responsive layout**: Reflows to any terminal size (nvtop-style) — resize freely, content never wraps or overwrites itself. Degrades gracefully from ultra-wide down to ~28 columns; on short terminals each GPU condenses to a single line with inline util/VRAM mini bars and the CPU grid (or its summary bar) absorbs the squeeze while the process table stays intact
 - **Auto-refresh**: Updates every second by default — configurable at launch (`-i`/`--interval SECONDS`, 0.5–60) or interactively with `r`
 - **Native C port (Linux + macOS)**: small ELF/Mach-O binary against `ncurses` — no Python runtime needed. On Linux, verified to render byte-identical to the Python reference (later layout improvements are documented in the Development Timeline)
@@ -270,12 +270,15 @@ Below ~24 columns termmon shows a "Terminal too small" notice rather than render
 
 ## Color Scheme
 
-- 🟢 **Green**: Used RAM (stacked bar segment) / system memory
-- 🔵 **Cyan**: RAM held as Cache (buffers + page cache + reclaimable slab; includes tmpfs/shared pages, so not fully reclaimable) / CPU usage
+- 🟢 **Green**: Used RAM (stacked bar segment) / first quarter of every CPU/GPU utilisation bar
+- 🔵 **Cyan**: RAM held as Cache (buffers + page cache + reclaimable slab; includes tmpfs/shared pages, so not fully reclaimable)
 - ⚪ **White**: Free RAM (stacked bar segment)
-- 🟡 **Yellow**: Swap usage
+- 🟡 **Yellow**: Swap usage / second quarter of the utilisation bars
+- 🟠 **Orange**: Third quarter of the utilisation bars (xterm color 208; falls back to yellow on 8-color terminals)
 - 🟣 **Magenta**: VRAM usage
-- 🔴 **Red**: Error messages
+- 🔴 **Red**: Top quarter of the utilisation bars / error messages
+
+CPU and GPU utilisation bars (overall, per-socket, per-core and the compact GPU mini bar) are painted as a heat gradient: each filled cell takes the color of the quarter of the bar's scale it sits in — first 25% green, 26-50% yellow, 51-75% orange, 76-100% red. A 40% bar shows green sliding into yellow; only a near-saturated bar turns red. Memory, swap and VRAM bars keep their fixed colors.
 
 ## Use Cases
 
@@ -345,6 +348,9 @@ python3 tests/test_pty_layout.py --show 80
 The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…`) and diffs the pyte-parsed screen row-for-row — the strongest guarantee the port is behaviourally identical. **The Python oracle is frozen at v1.27.0**: these harnesses pin C behaviour to it from here on; if a future C layout change intentionally diverges, update or retire the golden comparison rather than editing `termmon.py`. The mock suite asserts no write lands outside the terminal grid and that box edges stay consistent. The PTY suite is the one that catches resize bugs — a mock harness never fires `SIGWINCH`, so it cannot detect stale curses geometry.
 
 ## Development Timeline
+
+### v1.30.0 (2026-12-03) — utilisation bars go heat-gradient
+- **Four-tier bar colors** (user request): every CPU and GPU utilisation bar — the overall bar, the per-socket summary bars, every core-grid cell, the full GPU `Util:` bar (incl. UMA) and the compact-line mini bar — now colors its filled cells by position in the bar's scale: first 25% of the cells green, 26-50% yellow, 51-75% orange, 76-100% red. A bar's value decides how far along the scale it reaches, so low usage renders green and only near-saturation turns red. Memory, swap and VRAM bars keep their existing colors. Orange is xterm color 208 on 256-color terminals, falling back to yellow (bold) on 8-color ones. Golden parity untouched — the tests compare rendered text, not attributes; all nine sizes byte-identical.
 
 ### v1.29.1 (2026-12-03) — the 80-core grid survives the 3-process reserve
 - **Grid collapse on a real 158×38 SSH session** (user report, mac + `stty` 38 158): the CPU box degraded to the `CPU0/CPU1` socket-summary line even though the terminal was wide. Two compounding causes, each invisible in the fixtures used so far: (1) the box width is capped (`MAX_BOX_WIDTH`), so 38 of the terminal's 158 columns went unused and the bar-tier grid topped out at 10 columns; (2) the process-table reserve scales with the gpu-process count (`7 + min(n_procs, 3)`), and a third process costs exactly the 2 rows the 80-core grid still needed — the fixtures only ever carried one process. With 6 rows available the grid needs 14 columns > 10 cap, the v1.29.0 gate returned 0, and the summary fallback fired.

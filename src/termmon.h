@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.29.1"
+#define TERMMON_VERSION "1.30.0"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -30,6 +30,14 @@ extern double g_refresh_interval;
 #define COLOR_POPUP 6
 #define COLOR_MEM_CACHE 7
 #define COLOR_MEM_FREE 8
+
+/* Utilisation-bar heat gradient (CPU/GPU util bars): each filled cell is
+ * colored by where it sits in the bar's scale — first 25% green, 26-50%
+ * yellow, 51-75% orange, 76-100% red. */
+#define COLOR_BAR_LO 9
+#define COLOR_BAR_MID 10
+#define COLOR_BAR_HIGH 11
+#define COLOR_BAR_CRIT 12
 
 typedef struct {
     int valid;

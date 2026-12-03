@@ -121,14 +121,53 @@ static void rule_row(char *dst, size_t cap, const char *left, const char *fill,
     dst[pos] = '\0';
 }
 
+/* Bar heat gradient: a filled cell's color depends on where it sits in the
+ * bar's scale, not on the bar's value — the first 25% of the bar's cells
+ * render green, 26-50% yellow, 51-75% orange, 76-100% red. A 40% bar shows
+ * green cells sliding into yellow; only a near-saturation bar turns red.
+ * Integer math, cell is 1-based: i*4 <= w ⇔ i at or under 25% of w, etc. */
+static int bar_cell_color(int cell, int width)
+{
+    if (cell * 4 <= width)
+        return COLOR_BAR_LO;
+    if (cell * 2 <= width)
+        return COLOR_BAR_MID;
+    if (cell * 4 <= width * 3)
+        return COLOR_BAR_HIGH;
+    return COLOR_BAR_CRIT;
+}
+
+/* Paint `filled` filled blocks at (y, x) as one color run per quartile;
+ * empty cells are not touched. */
+static void paint_bar_gradient(WINDOW *scr, int y, int x, int filled,
+                               int width, int max_x)
+{
+    char buf[BUF];
+    int cell = 1;
+    while (cell <= filled) {
+        int col = bar_cell_color(cell, width);
+        int end = cell;
+        while (end < filled && bar_cell_color(end + 1, width) == col)
+            end++;
+        filled_blocks(buf, sizeof buf, end - cell + 1);
+        safe_addstr(scr, y, x + cell - 1, buf, COLOR_PAIR(col) | A_BOLD,
+                    max_x);
+        cell = end + 1;
+    }
+}
+
 static void draw_bar(WINDOW *scr, int y, int x, double percent, int width,
-                     int color, int max_x)
+                     int color, int max_x, int gradient)
 {
     char buf[BUF];
     int filled = bar_filled(percent, width);
     if (filled > 0) {
-        filled_blocks(buf, sizeof buf, filled);
-        safe_addstr(scr, y, x, buf, COLOR_PAIR(color) | A_BOLD, max_x);
+        if (gradient) {
+            paint_bar_gradient(scr, y, x, filled, width, max_x);
+        } else {
+            filled_blocks(buf, sizeof buf, filled);
+            safe_addstr(scr, y, x, buf, COLOR_PAIR(color) | A_BOLD, max_x);
+        }
     }
     if (width - filled > 0) {
         empty_blocks(buf, sizeof buf, width - filled);
@@ -395,7 +434,7 @@ static int draw_memory_section(App *app, WINDOW *scr, int y, int x, int height,
         } else {
             safe_addstr(scr, y, x, "│ Swap:", 0, right_edge);
             draw_bar(scr, y, x + 7, swap_pct, swap_bar_w, COLOR_SWAP,
-                     border_x);
+                     border_x, 0);
             safe_addstr(scr, y, x + 7 + swap_bar_w, swap_info, 0, border_x);
         }
         safe_addstr(scr, y, border_x, "│", 0, right_edge);
@@ -430,7 +469,7 @@ static void bar_string(char *dst, size_t cap, int filled, int total)
 
 static void core_cell(int core_id, double core_pct, int width,
                       int label_width, char *text, size_t cap, int *bar_start,
-                      int *filled_out)
+                      int *filled_out, int *bar_w_out)
 {
     char label[64];
     char pct_text[32];
@@ -481,6 +520,7 @@ static void core_cell(int core_id, double core_pct, int width,
     u8_fit(text, cap, text, width);
     *bar_start = (int)strlen(label);
     *filled_out = filled;
+    *bar_w_out = bar_w;
 }
 
 static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
@@ -609,7 +649,7 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
                     safe_addstr(scr, y, cx, seg, 0, border_x);
                     cx += (int)strlen(seg);
                     draw_bar(scr, y, cx, spct[g], sock_bar, COLOR_CPU,
-                             border_x);
+                             border_x, 1);
                     cx += sock_bar;
                     snprintf(seg, sizeof seg, " %5.1f%%", spct[g]);
                     safe_addstr(scr, y, cx, seg, 0, border_x);
@@ -619,7 +659,8 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
                 int bar_w =
                     bar_width(bw, 0, 7 + (int)strlen(pct_info) + 1);
                 safe_addstr(scr, y, x, "│ CPU:", 0, right_edge);
-                draw_bar(scr, y, x + 7, cpu_pct, bar_w, COLOR_CPU, border_x);
+                draw_bar(scr, y, x + 7, cpu_pct, bar_w, COLOR_CPU, border_x,
+                         1);
                 safe_addstr(scr, y, x + 7 + bar_w, pct_info, 0, border_x);
             }
             safe_addstr(scr, y, border_x, "│", 0, right_edge);
@@ -643,14 +684,13 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
     for (int c = 1; c < n_cols; c++)
         col_x[c] = col_x[c - 1] + col_w[c - 1] + gap_width;
 
-    chtype cpu_attr = COLOR_PAIR(COLOR_CPU) | A_BOLD;
-
     for (int i = 0; i < rows; i++) {
         if (y >= height - 3)
             break;
         char cell[BUF];
         int bar_start[MAX_CORE_COLS] = { 0 };
         int filled[MAX_CORE_COLS] = { 0 };
+        int bar_w[MAX_CORE_COLS] = { 0 };
         size_t pos = 0;
         pos += (size_t)snprintf(line + pos, sizeof line - pos, "│ ");
         for (int c = 0; c < n_cols; c++) {
@@ -658,7 +698,8 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
             cell[0] = '\0';
             if (idx < core_count)
                 core_cell(idx, s->per_core[idx], col_w[c], label_width, cell,
-                          sizeof cell, &bar_start[c], &filled[c]);
+                          sizeof cell, &bar_start[c], &filled[c],
+                          &bar_w[c]);
             if (!cell[0])
                 u8_fit(cell, sizeof cell, "", col_w[c]);
             pos += (size_t)snprintf(line + pos, sizeof line - pos, "%s", cell);
@@ -670,10 +711,10 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
 
         for (int c = 0; c < n_cols; c++) {
             if (filled[c] > 0) {
-                char blocks[BUF];
-                filled_blocks(blocks, sizeof blocks, filled[c]);
-                safe_addstr(scr, y, x + 2 + col_x[c] + bar_start[c], blocks,
-                            cpu_attr, x + bw - 1);
+                /* Heat gradient: recolor the filled blocks by cell
+                 * position (same rule as every other util bar). */
+                paint_bar_gradient(scr, y, x + 2 + col_x[c] + bar_start[c],
+                                   filled[c], bar_w[c], x + bw - 1);
             }
         }
         y += 1;
@@ -806,17 +847,15 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
             safe_addstr(scr, y, x, line, 0, border_x);
             safe_addstr(scr, y, border_x, "│", 0, right_edge);
             if (compact) {
-                /* Recolor the inline mini bars (util in the CPU color, VRAM
-                 * in the VRAM color) like the full-size bars are. */
+                /* Recolor the inline mini bars (util as the heat gradient,
+                 * VRAM in the VRAM color) like the full-size bars are. */
                 const char *up = strstr(header, "Util: ");
                 if (up) {
                     int f = bar_filled(gpu->gpu_util, mini);
                     if (f > 0) {
-                        char blocks[BUF];
-                        filled_blocks(blocks, sizeof blocks, f);
-                        safe_addstr(scr, y,
-                                    x + 2 + u8_span(header, up) + 6, blocks,
-                                    COLOR_PAIR(COLOR_CPU) | A_BOLD, border_x);
+                        paint_bar_gradient(scr, y,
+                                           x + 2 + u8_span(header, up) + 6,
+                                           f, mini, border_x);
                     }
                 }
                 const char *vp = strstr(header, "VRAM: ");
@@ -853,7 +892,7 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                 blank_row(scr, y, x, bw, right_edge);
                 safe_addstr(scr, y, x, "│ Util:", 0, right_edge);
                 draw_bar(scr, y, x + 7, gpu->gpu_util, uma_bar_w, COLOR_CPU,
-                         border_x);
+                         border_x, 1);
                 safe_addstr(scr, y, x + 7 + uma_bar_w, util_info, 0,
                             border_x);
                 if (uma_two_col) {
@@ -898,14 +937,14 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                 blank_row(scr, y, x, bw, right_edge);
                 safe_addstr(scr, y, x, "│ Util:", 0, right_edge);
                 draw_bar(scr, y, x + 7, gpu->gpu_util, bar_w, COLOR_CPU,
-                         border_x);
+                         border_x, 1);
                 safe_addstr(scr, y, x + 7 + bar_w, util_info, 0, border_x);
 
                 if (two_col) {
                     int rcs = x + 7 + bar_w + (int)strlen(util_info) + 2;
                     safe_addstr(scr, y, rcs, "VRAM:", 0, border_x);
                     draw_bar(scr, y, rcs + 5, mem_pct, bar_w, COLOR_VRAM,
-                             border_x);
+                             border_x, 0);
                     safe_addstr(scr, y, rcs + 5 + bar_w, vram_info, 0,
                                 border_x);
                     safe_addstr(scr, y, border_x, "│", 0, right_edge);
@@ -919,7 +958,7 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                         blank_row(scr, y, x, bw, right_edge);
                         safe_addstr(scr, y, x, "│ VRAM:", 0, right_edge);
                         draw_bar(scr, y, x + 7, mem_pct, vram_bar_w,
-                                 COLOR_VRAM, border_x);
+                                 COLOR_VRAM, border_x, 0);
                         safe_addstr(scr, y, x + 7 + vram_bar_w, vram_info, 0,
                                     border_x);
                         safe_addstr(scr, y, border_x, "│", 0, right_edge);
