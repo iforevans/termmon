@@ -452,6 +452,12 @@ static void core_cell(int core_id, double core_pct, int width,
     }
     int micro = 0;
     if (width < (int)strlen(label) + MIN_BAR_WIDTH) {
+        if (width >= 6) {
+            /* Slim rung (gate SLIM_CELL): unpadded "79:" label plus a
+             * 3-to-5-block bar — still a labeled, live cell, unlike the
+             * micro wall below. */
+            snprintf(label, sizeof label, "%d:", core_id);
+        } else {
         /* Last-resort micro cell: bare integer percentage, no label and no
          * bar — lets a wide-but-short terminal pack every core into a
          * couple of rows instead of clipping the grid into an empty box. */
@@ -459,6 +465,7 @@ static void core_cell(int core_id, double core_pct, int width,
         label[0] = '\0';
         snprintf(pct_text, sizeof pct_text,
                  width >= 4 ? " %2.0f%%" : "%2.0f%%", core_pct);
+        }
     }
 
     int bar_w = 0;
@@ -511,10 +518,11 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
      * columns as the width allows; when the current columns' rows would not
      * fit the height we were given, add (shorter) columns so no core row is
      * ever clipped out of existence — see cpu_core_columns(). The grid only
-     * earns its rows if EVERY core can show a real bar cell: if the plan
-     * would have to fall back to micro "23%" cells (no label, no bar) the
-     * box shows the summary row instead — a wall of bare percentages is the
-     * "broken layout" reading the fallback exists to avoid. */
+     * earns its rows if EVERY core can show a real bar cell: bar tier first
+     * ("79:" + MIN_BAR_WIDTH), then the slim rung (unpadded "79:" + 3-block
+     * bar); if even that cannot fit, the box shows the summary row instead —
+     * a wall of bare percentages is the "broken layout" reading the fallback
+     * exists to avoid. */
     int n_cols = cpu_core_columns_bar_tier(content_width, label_width, pct_len,
                                            gap_width, core_count, avail_rows);
     int rows = n_cols > 0 ? (core_count + n_cols - 1) / n_cols : 0;

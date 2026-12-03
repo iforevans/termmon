@@ -260,23 +260,37 @@ int cpu_core_columns(int content_width, int label_width, int pct_len,
  * bar. A wall of unlabeled percentages reads as broken (user report,
  * 132x38 iPad): with real bars starved away, one honest bar per socket is
  * the better picture. The grid is otherwise all-or-nothing: never clipped
- * mid-cores. */
+ * mid-cores.
+ *
+ * Slim rung (v1.29.1): when even the bar tier cannot pack enough columns
+ * (80 cores on a 120-wide box need 14 columns; the bar tier caps at 10),
+ * the gate accepts the next rung down instead of collapsing to the
+ * summary: an unpadded "79:" label plus a >=3-block bar, cell width 6.
+ * Cells stay labeled with a live bar — nothing like the micro wall — and
+ * the alternative was losing the whole grid on wide terminals whose only
+ * sin is not being wide enough. (User report, 158x38: the 3-process
+ * reserve cost the grid 2 rows, the width cap cost it 4 columns, and the
+ * box silently degraded to the socket-summary line.) */
+#define SLIM_CELL 6 /* "79:" + a 3-block bar, no padding */
 int cpu_core_columns_bar_tier(int content_width, int label_width, int pct_len,
                               int gap_width, int core_count, int avail_rows)
 {
     int tiers[5];
     core_cell_tiers(label_width, pct_len, tiers);
-    int cap = columns_for_cell(content_width, tiers[TIER_BAR], gap_width);
-    if (cap > MAX_CORE_COLS)
-        cap = MAX_CORE_COLS;
-    if (cap < 1)
-        return 0;
     if (avail_rows < 1)
         avail_rows = 1;
     int n = (core_count + avail_rows - 1) / avail_rows;
     if (n < 2 && content_width >= tiers[0] * 2 + gap_width)
         n = 2;
-    return n <= cap ? n : 0;
+    int cap = columns_for_cell(content_width, tiers[TIER_BAR], gap_width);
+    if (cap > MAX_CORE_COLS)
+        cap = MAX_CORE_COLS;
+    if (cap >= 1 && n <= cap)
+        return n;
+    int cap_slim = columns_for_cell(content_width, SLIM_CELL, gap_width);
+    if (cap_slim > MAX_CORE_COLS)
+        cap_slim = MAX_CORE_COLS;
+    return n <= cap_slim ? n : 0;
 }
 
 static const char *basename_of(const char *s)

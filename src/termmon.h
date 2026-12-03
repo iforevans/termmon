@@ -5,11 +5,11 @@
 #include <pthread.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.29.0"
+#define TERMMON_VERSION "1.29.1"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
-#define MAX_BOX_WIDTH 120
+#define MAX_BOX_WIDTH 156
 #define MIN_BOX_WIDTH 24
 #define REFRESH_INTERVAL_DEFAULT 1.0
 #define REFRESH_INTERVAL_MIN 0.5

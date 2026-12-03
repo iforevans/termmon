@@ -255,7 +255,17 @@ static void test_cpu_core_columns(void)
      * box would have to micro-degrade) */
     CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 13) == 7);
     CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 11) == 8);
-    CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 7) == 0);
+    /* v1.29.1 slim rung: at 7 rows the bar tier caps at 10 cols but 80
+     * cores need 12; the gate now accepts 6-wide cells ("79:" + 3-bar)
+     * instead of collapsing to the socket summary (user report 158x38) */
+    CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 7) == 12);
+    /* below 6 rows even the slim rung cannot pack enough columns:
+     * 16 cols x 6-wide + gaps = 106 > 116 is fine, but 27 cols (80/3)
+     * overshoot the slim cap of 14 — summary bar it is */
+    CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 3) == 0);
+    /* 132-col box (content 126): bar tier caps at 11, slim rung packs the
+     * 14 columns the 6-row grid needs (the v1.29 iPad report, revisited) */
+    CHECK(cpu_core_columns_bar_tier(126, 9, 7, 2, 80, 6) == 14);
     CHECK(cpu_core_columns_bar_tier(116, 9, 7, 2, 80, 40) == 2);
 
     /* 16-core regression: old ladder was 2 cols, 3 only under pressure */

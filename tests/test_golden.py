@@ -131,8 +131,8 @@ def render_py(cols, rows, key=None, first_wait=1.2, args=()):
     return _finish(pid, fd, data)
 
 
-def render_c(cols, rows, key=None, first_wait=1.2, args=()):
-    fixture = _fixture_path()
+def render_c(cols, rows, key=None, first_wait=1.2, args=(), fixture=None):
+    fixture = fixture if fixture is not None else _fixture_path()
     pid, fd = pty.fork()
     if pid == 0:
         os.environ['TERM'] = 'xterm-256color'
@@ -187,6 +187,68 @@ def test_cpu_grid_invariant():
             if not re.search(r'(Core\s*)?\d+:', ln):
                 bad.setdefault((cols, rows), []).append((y, ln))
     assert not bad, "micro grid rows leaked into C output: " + repr(bad)
+
+
+# The reported-machine profile: 2x Xeon (80 threads, sockets split in
+# halves), 2 GPUs, and -- the detail that flipped v1.29.0's CPU box to the
+# socket summary on a real 158x38 SSH session -- THREE gpu processes, whose
+# reserve (proc_min 8 -> 10) costs the grid exactly the rows it needed.
+FX80_FIXTURE_HDR = """\
+SYS total_mem_gb 62.8
+SYS used_mem_gb 41.2
+SYS cache_mem_gb 8.4
+SYS free_mem_gb 13.2
+SYS avail_mem_gb 21.6
+SYS mem_percent 65.6
+SYS swap_total_mb 8192.0
+SYS swap_used_mb 1024.0
+SYS swap_percent 12.5
+SYS cpu_usage 23.4
+SYS cpu_temp 52.0
+"""
+
+
+def _fx80_fixture_path():
+    path = os.path.join(tempfile.gettempdir(), 'termmon_fx80_fixture.txt')
+    with open(path, 'w') as fh:
+        fh.write(FX80_FIXTURE_HDR)
+        for i in range(80):
+            fh.write(f"CORE {i} {(i * 7) % 100}\n")
+            fh.write(f"PKG {i} {0 if i < 40 else 1}\n")
+        fh.write("GPU 0|NVIDIA RTX A6000|49152.0|43800.0|5352.0|80.0|59.0|110.0\n")
+        fh.write("GPU 1|NVIDIA RTX A6000|49152.0|20800.0|28352.0|45.0|61.0|110.0\n")
+        for pid in (54321, 54322, 54323):
+            fh.write(f"PROC {pid}|iforevan|39506.0|7768.0|12.0|"
+                     "llama-server --host 127.0.0.1 --port 8080\n")
+    return path
+
+
+def test_fx80_grid_no_summary_collapse():
+    """v1.29.1 regression (user report, 158x38 mac ssh): 80 cores / 3 gpu
+    procs used to degrade to the CPU0/CPU1 socket-summary line. The box
+    must render the per-core grid instead — every core 0..79 labeled
+    exactly once, no socket-summary row — at the reported size and at the
+    narrower widths the slim rung now covers."""
+    fixture = _fx80_fixture_path()
+    bad = {}
+    for cols, rows in ((158, 38), (132, 38), (120, 38)):
+        lines = screen_of(render_c(cols, rows, fixture=fixture), cols, rows)
+        top, bot = _cpu_box_span(lines)
+        if top is None:
+            bad[(cols, rows)] = ['CPU box not found']
+            continue
+        body = lines[top + 1:bot]
+        if any('CPU0:' in ln for ln in body):
+            bad[(cols, rows)] = ['socket summary fallback rendered'] + body
+            continue
+        seen = set()
+        for ln in body:
+            for m in re.finditer(r'(?<![A-Za-z])(\d+):', ln):
+                seen.add(int(m.group(1)))
+        missing = sorted(set(range(80)) - seen)
+        if missing:
+            bad[(cols, rows)] = [f'missing core labels: {missing}']
+    assert not bad, f"grid collapse: {bad!r}"
 
 
 def compare(cols, rows, show=False):
@@ -362,6 +424,12 @@ def main():
         print("  C CPU-grid invariant (no micro walls): ok\n")
     except AssertionError as e:
         print(f"  C CPU-grid invariant: FAIL\n    {e}\n")
+        failures += 1
+    try:
+        test_fx80_grid_no_summary_collapse()
+        print("  C fx80 80-core grid (no summary collapse): ok\n")
+    except AssertionError as e:
+        print(f"  C fx80 80-core grid: FAIL\n    {e}\n")
         failures += 1
     for cols, rows in SIZES:
         diffs = compare(cols, rows)
