@@ -434,7 +434,7 @@ static int draw_memory_section(App *app, WINDOW *scr, int y, int x, int height,
         } else {
             safe_addstr(scr, y, x, "│ Swap:", 0, right_edge);
             draw_bar(scr, y, x + 7, swap_pct, swap_bar_w, COLOR_SWAP,
-                     border_x, 0);
+                     border_x, 1);
             safe_addstr(scr, y, x + 7 + swap_bar_w, swap_info, 0, border_x);
         }
         safe_addstr(scr, y, border_x, "│", 0, right_edge);
@@ -847,8 +847,8 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
             safe_addstr(scr, y, x, line, 0, border_x);
             safe_addstr(scr, y, border_x, "│", 0, right_edge);
             if (compact) {
-                /* Recolor the inline mini bars (util as the heat gradient,
-                 * VRAM in the VRAM color) like the full-size bars are. */
+                /* Recolor the inline mini bars with the same heat gradient
+                 * the full-size bars carry (util and VRAM alike). */
                 const char *up = strstr(header, "Util: ");
                 if (up) {
                     int f = bar_filled(gpu->gpu_util, mini);
@@ -863,11 +863,9 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                     double mp = gpu->mem_used / gpu->mem_total * 100.0;
                     int f = bar_filled(mp, mini);
                     if (f > 0) {
-                        char blocks[BUF];
-                        filled_blocks(blocks, sizeof blocks, f);
-                        safe_addstr(scr, y,
-                                    x + 2 + u8_span(header, vp) + 6, blocks,
-                                    COLOR_PAIR(COLOR_VRAM) | A_BOLD, border_x);
+                        paint_bar_gradient(scr, y,
+                                           x + 2 + u8_span(header, vp) + 6,
+                                           f, mini, border_x);
                     }
                 }
             }
@@ -944,7 +942,7 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                     int rcs = x + 7 + bar_w + (int)strlen(util_info) + 2;
                     safe_addstr(scr, y, rcs, "VRAM:", 0, border_x);
                     draw_bar(scr, y, rcs + 5, mem_pct, bar_w, COLOR_VRAM,
-                             border_x, 0);
+                             border_x, 1);
                     safe_addstr(scr, y, rcs + 5 + bar_w, vram_info, 0,
                                 border_x);
                     safe_addstr(scr, y, border_x, "│", 0, right_edge);
@@ -958,7 +956,7 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
                         blank_row(scr, y, x, bw, right_edge);
                         safe_addstr(scr, y, x, "│ VRAM:", 0, right_edge);
                         draw_bar(scr, y, x + 7, mem_pct, vram_bar_w,
-                                 COLOR_VRAM, border_x, 0);
+                                 COLOR_VRAM, border_x, 1);
                         safe_addstr(scr, y, x + 7 + vram_bar_w, vram_info, 0,
                                     border_x);
                         safe_addstr(scr, y, border_x, "│", 0, right_edge);
