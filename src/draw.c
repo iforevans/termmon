@@ -208,32 +208,48 @@ static void draw_parts(WINDOW *scr, int row_y, int start_x, const Part *parts,
     }
 }
 
+/* Content rows carry their own │ ends painted with no attribute, which
+ * would otherwise leave the rails terminal-default while header/footer/rule
+ * rows are border-colored. box_footer therefore gives every row of the
+ * finished box a final border-colored │ on each end, so remembering the
+ * header row is enough. */
+static int box_open_y, box_open_x, box_open_bw;
+
 static void blank_row(WINDOW *scr, int y, int x, int bw, int right_edge)
 {
     char line[BUF];
     rule_row(line, sizeof line, "│", " ", bw - 2, "│");
-    safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x, line, COLOR_PAIR(COLOR_BORDER), right_edge);
 }
 
 static void box_header(WINDOW *scr, int y, int x, int bw, int right_edge)
 {
     char line[BUF];
     rule_row(line, sizeof line, "┌", "─", bw - 2, "┐");
-    safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x, line, COLOR_PAIR(COLOR_BORDER), right_edge);
+    box_open_y = y;
+    box_open_x = x;
+    box_open_bw = bw;
 }
 
 static void box_rule(WINDOW *scr, int y, int x, int bw, int right_edge)
 {
     char line[BUF];
     rule_row(line, sizeof line, "│", "─", bw - 2, "│");
-    safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x, line, COLOR_PAIR(COLOR_BORDER), right_edge);
 }
 
 static void box_footer(WINDOW *scr, int y, int x, int bw, int right_edge)
 {
     char line[BUF];
     rule_row(line, sizeof line, "└", "─", bw - 2, "┘");
-    safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x, line, COLOR_PAIR(COLOR_BORDER), right_edge);
+    for (int yy = box_open_y + 1; yy < y; yy++) {
+        safe_addstr(scr, yy, box_open_x, "│", COLOR_PAIR(COLOR_BORDER),
+                    box_open_x + 2);
+        safe_addstr(scr, yy, box_open_x + box_open_bw - 1, "│",
+                    COLOR_PAIR(COLOR_BORDER), box_open_x + box_open_bw);
+    }
 }
 
 /* ---- System memory section (mirrors _draw_memory_section) ---- */
@@ -322,6 +338,8 @@ static int draw_memory_section(App *app, WINDOW *scr, int y, int x, int height,
     u8_fit(line, sizeof line, line, bw - 1);
     strncat(line, "│", BUF - strlen(line) - 1);
     safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x + 1, " SYSTEM MEMORY",
+                COLOR_PAIR(COLOR_HEADER) | A_BOLD, border_x);
     y += 1;
     box_rule(scr, y, x, bw, right_edge);
     y += 1;
@@ -584,6 +602,8 @@ static int draw_cpu_section(App *app, WINDOW *scr, int y, int x, int height,
     u8_fit(line, sizeof line, line, bw - 1);
     strncat(line, "│", BUF - strlen(line) - 1);
     safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x + 1, title, COLOR_PAIR(COLOR_HEADER) | A_BOLD,
+                border_x);
     y += 1;
     box_rule(scr, y, x, bw, right_edge);
     y += 1;
@@ -763,10 +783,13 @@ static int draw_gpu_section(App *app, WINDOW *scr, int y, int x, int height,
 
     box_header(scr, y, x, bw, right_edge);
     y += 1;
-    snprintf(line, sizeof line, "│ %s", gpu_section_title(snap));
+    const char *gpu_title = gpu_section_title(snap);
+    snprintf(line, sizeof line, "│ %s", gpu_title);
     u8_fit(line, sizeof line, line, bw - 1);
     strncat(line, "│", BUF - strlen(line) - 1);
     safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x + 2, gpu_title, COLOR_PAIR(COLOR_HEADER) | A_BOLD,
+                border_x);
     y += 1;
     box_rule(scr, y, x, bw, right_edge);
     y += 1;
@@ -1020,11 +1043,15 @@ static int draw_gpu_processes_section(App *app, WINDOW *scr, int y, int x,
     box_header(scr, y, x, bw, right_edge);
     y += 1;
 
-    snprintf(line, sizeof line,
-             "│ GPU PROCESSES  ←/→ scroll %d", app->process_scroll_x);
+    char inner[64];
+    snprintf(inner, sizeof inner, " GPU PROCESSES  ←/→ scroll %d",
+             app->process_scroll_x);
+    snprintf(line, sizeof line, "│%s", inner);
     u8_fit(line, sizeof line, line, bw - 1);
     strncat(line, "│", BUF - strlen(line) - 1);
     safe_addstr(scr, y, x, line, 0, right_edge);
+    safe_addstr(scr, y, x + 1, inner, COLOR_PAIR(COLOR_HEADER) | A_BOLD,
+                x + bw - 1);
     y += 1;
 
     box_rule(scr, y, x, bw, right_edge);

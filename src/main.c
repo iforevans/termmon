@@ -147,6 +147,10 @@ int main(int argc, char **argv)
     init_pair(COLOR_BAR_MID, COLOR_YELLOW, -1);
     init_pair(COLOR_BAR_HIGH, COLORS >= 256 ? 208 : COLOR_YELLOW, -1);
     init_pair(COLOR_BAR_CRIT, COLOR_RED, -1);
+    /* Box section titles in azure (see COLOR_HEADER in termmon.h). */
+    init_pair(COLOR_HEADER, COLORS >= 256 ? 45 : COLOR_CYAN, -1);
+    /* Box borders in slate-blue (see COLOR_BORDER in termmon.h). */
+    init_pair(COLOR_BORDER, COLORS >= 256 ? 60 : -1, -1);
     cbreak();
     noecho();
     keypad(scr, TRUE);

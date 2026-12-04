@@ -14,6 +14,7 @@ Originally created to solve the problem of monitoring CPU/system RAM/swap and GP
   - Shows PID, user, GPU memory, host memory, and command
   - Sorted by VRAM usage (descending)
 - **Color-coded progress bars**: all CPU/GPU utilisation plus swap and VRAM bars use a four-tier heat gradient (green → yellow → orange → red) so saturation is readable at a glance
+- **Styled panels**: section titles in bold azure and box frames in dim slate-blue
 - **Fully responsive layout**: Reflows to any terminal size (nvtop-style) — resize freely, content never wraps or overwrites itself. Degrades gracefully from ultra-wide down to ~28 columns; on short terminals each GPU condenses to a single line with inline util/VRAM mini bars and the CPU grid (or its summary bar) absorbs the squeeze while the process table stays intact
 - **Auto-refresh**: Updates every second by default — configurable at launch (`-i`/`--interval SECONDS`, 0.5–60) or interactively with `r`
 - **Native C port (Linux + macOS)**: small ELF/Mach-O binary against `ncurses` — no Python runtime needed. On Linux, verified to render byte-identical to the Python reference (later layout improvements are documented in the Development Timeline)
@@ -276,8 +277,10 @@ Below ~24 columns termmon shows a "Terminal too small" notice rather than render
 - 🟡 **Yellow**: Second quarter of the gradient bars
 - 🟠 **Orange**: Third quarter of the gradient bars (xterm color 208; falls back to yellow on 8-color terminals)
 - 🔴 **Red**: Top quarter of the gradient bars / error messages
+- 🩵 **Azure**: Box section titles, bold (xterm color 45 ≈ RGB 0,224,255; falls back to bold cyan below 256 colors)
+- 🟦 **Slate-blue**: Box frames — borders, rules and corners (xterm color 60 ≈ RGB 95,95,135; terminal default below 256 colors)
 
-Every single-value gauge bar — CPU utilisation (overall, per-socket, per-core), GPU utilisation (full and compact mini), swap, and VRAM — is painted as a heat gradient: each filled cell takes the color of the quarter of the bar's scale it sits in — first 25% green, 26-50% yellow, 51-75% orange, 76-100% red. A 40% bar shows green sliding into yellow; only a near-saturated bar turns red. The stacked Used/Cache/Free memory bar keeps its fixed semantic colors: its segments are the legend's color key, and Cache/Free are composition, not load.
+Every single-value gauge bar — CPU utilisation (overall, per-socket, per-core), GPU utilisation (full and compact mini), swap, and VRAM — is painted as a heat gradient: each filled cell takes the color of the quarter of the bar's scale it sits in — first 25% green, 26-50% yellow, 51-75% orange, 76-100% red. A 40% bar shows green sliding into yellow; only a near-saturated bar turns red. The stacked Used/Cache/Free memory bar keeps its fixed semantic colors: its segments are the legend's color key, and Cache/Free are composition, not load. Panel chrome complements the data: bold azure section titles sit inside dim slate-blue frames, while every gauge and value keeps its existing palette.
 
 ## Use Cases
 
@@ -347,6 +350,10 @@ python3 tests/test_pty_layout.py --show 80
 The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…`) and diffs the pyte-parsed screen row-for-row — the strongest guarantee the port is behaviourally identical. **The Python oracle is frozen at v1.27.0**: these harnesses pin C behaviour to it from here on; if a future C layout change intentionally diverges, update or retire the golden comparison rather than editing `termmon.py`. The mock suite asserts no write lands outside the terminal grid and that box edges stay consistent. The PTY suite is the one that catches resize bugs — a mock harness never fires `SIGWINCH`, so it cannot detect stale curses geometry.
 
 ## Development Timeline
+
+### v1.32.0 (2026-12-04) — azure titles, slate-blue frames
+- **Azure section titles + slate-blue frames** (user request): the four box titles (SYSTEM MEMORY, CPU, GPU, GPU PROCESSES) render bold azure — xterm-256 color 45 ≈ RGB(0,224,255) — and the box chrome (borders, rules, corners) renders in xterm-256 color 60 ≈ RGB(95,95,135), a blue-tinted slate chosen over the luminance-closest neutral grey in a live A/B. Below 256 colors the titles fall back to bold cyan and frames to the terminal default.
+- Titles are overlaid in color onto the plain full-width row so only the title text is accented; `box_footer` repaints each finished box's side rails, because content rows stamp their own `│` and would otherwise leave the frame half-colored. `COLOR_HEADER`/`COLOR_BORDER` pairs in `termmon.h`; ncurses truecolor pairs are unavailable on stock Ubuntu ncurses (`init_extended_pair` returns ERR), hence palette indices. Raw-PTY attribute-grid audit: every frame cell 60, every title 45-bold, data colors untouched.
 
 ### v1.31.0 (2026-12-03) — the gradient reaches swap and VRAM
 - **Swap and VRAM bars join the heat gradient** (user request; v1.30.0 scoped it to CPU/GPU util): the swap bar, both full-size VRAM bars (two-column and solo) and the compact-line VRAM mini bar now color their filled cells by position — first 25% of the bar's cells green, 26-50% yellow, 51-75% orange, 76-100% red — exactly like the utilisation bars. The stacked Used/Cache/Free memory bar deliberately keeps its fixed colors: its segments are the legend's color key, and Cache/Free are composition, not load. Magenta is no longer used anywhere; the `COLOR_VRAM` pair stays defined for future theming. Golden parity untouched (tests compare text, not attributes).

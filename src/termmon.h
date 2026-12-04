@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.31.0"
+#define TERMMON_VERSION "1.32.0"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -38,6 +38,16 @@ extern double g_refresh_interval;
 #define COLOR_BAR_MID 10
 #define COLOR_BAR_HIGH 11
 #define COLOR_BAR_CRIT 12
+
+/* Section-header azure: RGB(0,224,255) ≈ xterm-256 color 45; bold +
+ * cyan fallback on 8/16-color terms. */
+#define COLOR_HEADER 13
+
+/* Box borders: blue-tinted slate, xterm-256 color 60 = RGB(95,95,135)
+ * (grey 237 is marginally closer in luminance but neutral; the blue tint
+ * won the live A/B); terminal default when 256 colors are unavailable
+ * (base palette has nothing close). */
+#define COLOR_BORDER 14
 
 typedef struct {
     int valid;
