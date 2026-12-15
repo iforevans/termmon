@@ -48,7 +48,7 @@ cd ~/dev/termmon
 # Build the native C port (Linux + macOS)
 make            # -> ./termmon
 
-# Install to ~/.local/bin (backs up any previous binary as termmon.py.bak)
+# Install to ~/.local/bin
 make install    # -> ~/.local/bin/termmon
 termmon
 ```
@@ -431,7 +431,7 @@ The top and bottom status bars are now full-width panels on a deep-blue ground (
 - **Byte-identical rendering (verified)**: `tests/test_golden.py` drives both renderers with identical frozen stats (`TERMMON_FIXTURE`) in real PTYs and diffs the pyte-parsed screen — all 9 dashboard sizes (28–120 cols) and 5 help-popup sizes (including the silently-skipped tiny case) match row-for-row. Layout math is unit-tested in `tests/test_layout.c`.
 - **1s refresh cadence**: `REFRESH_INTERVAL` halved from 2s to 1s in both implementations (main loop, collector thread throttle, and footer text).
 - **Fidelity fixes found by the golden gate**: `wclear`→`werase` (clear-on-redraw caused a 35x output storm vs the Python diff-updates), codepoint-exact UTF-8 clipping at the box's right edge, legend separator truncation, `Refresh: 2s` string, `Power: …W` spacing.
-- **Build & install**: `make` (zero warnings under `-Wall -Wextra`), `make install` to `~/.local/bin/termmon` (backs up the previous binary as `termmon.py.bak`), `make uninstall` restores it. `make test` runs unit + golden + PTY suites against both implementations.
+- **Build & install**: `make` (zero warnings under `-Wall -Wextra`), `make install` to `~/.local/bin/termmon`, `make uninstall` removes it. `make test` runs unit + golden + PTY suites against both implementations.
 
 ### v1.19.0 (2026-09-11)
 - **Stacked Used/Cache/Free RAM bar**: the single system-memory bar is now one stacked bar of three non-overlapping, colour-coded segments — 🟢 Used (green), 🔵 Cache (cyan), ⚪ Free (white) — with a colour-keyed legend giving each amount in GiB (inline beside the bar when it fits, otherwise on its own row), plus a `Total: … | Available: …` row and the swap bar. The point: memory held for mmap/file caching is now visible. A llama-server host could previously headline ~18 GiB "used" while ~90 GiB sat in buffers/cache.

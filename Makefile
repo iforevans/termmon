@@ -34,13 +34,9 @@ tests/test_layout: tests/test_layout.c src/layout.o
 
 install: $(BIN)
 	install -d $(HOME)/.local/bin
-	@test -f $(HOME)/.local/bin/termmon -a ! -f $(HOME)/.local/bin/termmon.py.bak \
-	  && cp -p $(HOME)/.local/bin/termmon $(HOME)/.local/bin/termmon.py.bak || true
 	install -m 755 $(BIN) $(HOME)/.local/bin/termmon
 
 uninstall:
 	rm -f $(HOME)/.local/bin/termmon
-	@test -f $(HOME)/.local/bin/termmon.py.bak \
-	  && mv $(HOME)/.local/bin/termmon.py.bak $(HOME)/.local/bin/termmon || true
 
 .PHONY: all clean test install uninstall
