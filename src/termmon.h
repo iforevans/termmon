@@ -5,7 +5,7 @@
 #include <pthread.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.32.0"
+#define TERMMON_VERSION "1.33.0"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -48,6 +48,25 @@ extern double g_refresh_interval;
  * won the live A/B); terminal default when 256 colors are unavailable
  * (base palette has nothing close). */
 #define COLOR_BORDER 14
+
+/* Header/footer status bars: a blue panel ground carrying light periwinkle
+ * text in three tones. The source RGBs — panel bg (18,21,30), keys/brand
+ * (222,226,236), labels (122,130,150), status (72,78,96) — are mapped to
+ * the palette through the same 256-color quantizer the companion
+ * dashboard uses (greyscale ramp for near-neutrals, else the 6x6x6
+ * cube), yielding the exact slots:
+ *   BG     17  (0,0,95)        the blue ground
+ *   KEY    189 (215,215,255)   bold: brand + key glyphs (q, r, h, ←/→)
+ *   LABEL  109 (135,175,175)   key labels + header clock
+ *   STATUS 66  (95,135,135)    "Refresh:" status + "|" separators
+ * ncurses truecolor pairs are unavailable (Ubuntu builds with
+ * NCURSES_RGB_COLORS off), so these indexed slots are the honest limit
+ * both dashboards reach on the same terminal.
+ * Below 256 colors the bars fall back to plain reverse video. */
+#define COLOR_CHROME_BG 15
+#define COLOR_CHROME_KEY 16
+#define COLOR_CHROME_LABEL 17
+#define COLOR_CHROME_STATUS 18
 
 typedef struct {
     int valid;

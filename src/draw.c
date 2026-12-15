@@ -1097,6 +1097,91 @@ static int draw_gpu_processes_section(App *app, WINDOW *scr, int y, int x,
 
 /* ---- frame (mirrors _draw_frame) ---- */
 
+/* Header/footer status bars in the footer-bar palette (see
+ * COLOR_CHROME_* in termmon.h): a full-width blue panel row carrying bold
+ * periwinkle brand/key glyphs, dim slate labels and darker separators. */
+typedef struct {
+    const char *text;
+    chtype attr;
+} BarSeg;
+
+static void chrome_bar(WINDOW *scr, int y, int width, const BarSeg *segs, int n)
+{
+    /* Paint the row first so the bar spans the screen, not just the text.
+     * mvwhline is deliberately NOT used: on the last screen row it hit the
+     * bottom-right corner, ERRed and scrolled frames. safe_addstr clips at
+     * width-1, the same corner-avoiding convention the legacy bars use. */
+    static char pad[1024];
+    int fill = width > 1023 ? 1023 : width - 1;
+    memset(pad, ' ', (size_t)fill);
+    pad[fill] = '\0';
+    safe_addstr(scr, y, 0, pad, COLOR_PAIR(COLOR_CHROME_BG), 0);
+    int x = 0;
+    for (int i = 0; i < n; i++) {
+        safe_addstr(scr, y, x, segs[i].text, segs[i].attr, width - 1);
+        x += u8_len(segs[i].text);
+    }
+}
+
+static void add_combo(BarSeg *segs, int *n, const char *key, const char *label)
+{
+    segs[(*n)++] = (BarSeg){key, COLOR_PAIR(COLOR_CHROME_KEY) | A_BOLD};
+    segs[(*n)++] = (BarSeg){label, COLOR_PAIR(COLOR_CHROME_LABEL)};
+}
+
+/* full=0 renders the compact "termmon x.y.z | clock" header */
+static void draw_header(WINDOW *scr, int width, const char *clockstr, int full)
+{
+    char brand[64];
+    snprintf(brand, sizeof brand, full ? " termmon %s - System Monitor"
+                                       : " termmon %s",
+             TERMMON_VERSION);
+    BarSeg segs[10];
+    int n = 0;
+    segs[n++] = (BarSeg){brand, COLOR_PAIR(COLOR_CHROME_KEY) | A_BOLD};
+    segs[n++] = (BarSeg){" | ", COLOR_PAIR(COLOR_CHROME_STATUS)};
+    segs[n++] = (BarSeg){clockstr, COLOR_PAIR(COLOR_CHROME_LABEL)};
+    segs[n++] =
+        (BarSeg){full ? " | " : " ", COLOR_PAIR(COLOR_CHROME_STATUS)};
+    if (full) {
+        add_combo(segs, &n, "q", ":quit ");
+        add_combo(segs, &n, "r", ":rate ");
+        add_combo(segs, &n, "h", ":help ");
+    }
+    chrome_bar(scr, 0, width, segs, n);
+}
+
+/* 0 full, 1 = no refresh prefix, 2 = quit+help only (same ladder as the
+ * legacy single-string footer). row = last screen row, same value the
+ * legacy A_REVERSE path uses (stdscr's getmaxy can lag a resize). */
+static void draw_footer(WINDOW *scr, int row, int width, const char *iv,
+                        int variant)
+{
+    char status[48];
+    BarSeg segs[10];
+    int n = 0;
+    if (variant == 0) {
+        snprintf(status, sizeof status, " Refresh: %ss | ", iv);
+        segs[n++] = (BarSeg){status, COLOR_PAIR(COLOR_CHROME_STATUS)};
+        add_combo(segs, &n, "q", ":quit ");
+        add_combo(segs, &n, "r", ":rate ");
+        add_combo(segs, &n, "h", ":help ");
+        add_combo(segs, &n, "←/→", ":process scroll ");
+    } else {
+        segs[n++] = (BarSeg){" ", COLOR_PAIR(COLOR_CHROME_STATUS)};
+        add_combo(segs, &n, "q", ":quit ");
+        if (variant == 1) {
+            add_combo(segs, &n, "r", ":rate ");
+            add_combo(segs, &n, "h", ":help ");
+            add_combo(segs, &n, "←/→", ":scroll ");
+        } else {
+            add_combo(segs, &n, "h", ":help ");
+        }
+    }
+    chrome_bar(scr, row, width, segs, n);
+}
+
+
 void draw(App *app, WINDOW *scr)
 {
     Snapshot snap;
@@ -1135,14 +1220,20 @@ void draw(App *app, WINDOW *scr)
     strftime(clockstr, sizeof clockstr, "%H:%M:%S", tm);
 
     char title[256];
+    int hdr_full = 1;
     snprintf(title, sizeof title,
              " termmon %s - System Monitor | %s | q:quit r:rate h:help ",
              TERMMON_VERSION, clockstr);
-    if (u8_len(title) > width - 1)
+    if (u8_len(title) > width - 1) {
         snprintf(title, sizeof title, " termmon %s | %s ", TERMMON_VERSION,
                  clockstr);
+        hdr_full = 0;
+    }
     u8_fit(title, sizeof title, title, width - 1);
-    safe_addstr(scr, 0, 0, title, A_REVERSE, 0);
+    if (COLORS >= 256)
+        draw_header(scr, width, clockstr, hdr_full);
+    else
+        safe_addstr(scr, 0, 0, title, A_REVERSE, 0);
 
     int y = 2;
     int x = (width - bw) / 2;
@@ -1234,14 +1325,22 @@ void draw(App *app, WINDOW *scr)
     char footer[256];
     char iv[32];
     fmt_interval(iv, sizeof iv, g_refresh_interval);
+    int ftr_variant = 0;
     snprintf(footer, sizeof footer,
              " Refresh: %ss | q:quit r:rate h:help ←/→:process scroll ", iv);
-    if (u8_len(footer) > width - 1)
+    if (u8_len(footer) > width - 1) {
         snprintf(footer, sizeof footer, " q:quit r:rate h:help ←/→:scroll ");
-    if (u8_len(footer) > width - 1)
+        ftr_variant = 1;
+    }
+    if (u8_len(footer) > width - 1) {
         snprintf(footer, sizeof footer, " q:quit h:help ");
+        ftr_variant = 2;
+    }
     u8_fit(footer, sizeof footer, footer, width - 1);
-    safe_addstr(scr, height - 1, 0, footer, A_REVERSE, 0);
+    if (COLORS >= 256)
+        draw_footer(scr, height - 1, width, iv, ftr_variant);
+    else
+        safe_addstr(scr, height - 1, 0, footer, A_REVERSE, 0);
 
     wrefresh(scr);
 }

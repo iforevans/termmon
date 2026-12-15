@@ -48,8 +48,8 @@ cd ~/dev/termmon
 # Build the native C port (Linux + macOS)
 make            # -> ./termmon
 
-# Install to ~/bin (backs up any previous ~/bin/termmon as termmon.py.bak)
-make install    # -> ~/bin/termmon
+# Install to ~/.local/bin (backs up any previous binary as termmon.py.bak)
+make install    # -> ~/.local/bin/termmon
 termmon
 ```
 
@@ -279,6 +279,7 @@ Below ~24 columns termmon shows a "Terminal too small" notice rather than render
 - 🔴 **Red**: Top quarter of the gradient bars / error messages
 - 🩵 **Azure**: Box section titles, bold (xterm color 45 ≈ RGB 0,224,255; falls back to bold cyan below 256 colors)
 - 🟦 **Slate-blue**: Box frames — borders, rules and corners (xterm color 60 ≈ RGB 95,95,135; terminal default below 256 colors)
+- 🌑 **Blue status bars**: Header and footer are full-width panels on a deep-blue ground (xterm 17 ≈ RGB 0,0,95) carrying light periwinkle text: the brand and key glyphs (`q`, `r`, `h`, `←/→`) bold xterm 189 (RGB 215,215,255); key labels and the clock slate-cyan xterm 109 (RGB 135,175,175); the `Refresh:` status and `|` separators a dimmer xterm 66 (RGB 95,135,135). Below 256 colors the bars fall back to reverse video.
 
 Every single-value gauge bar — CPU utilisation (overall, per-socket, per-core), GPU utilisation (full and compact mini), swap, and VRAM — is painted as a heat gradient: each filled cell takes the color of the quarter of the bar's scale it sits in — first 25% green, 26-50% yellow, 51-75% orange, 76-100% red. A 40% bar shows green sliding into yellow; only a near-saturated bar turns red. The stacked Used/Cache/Free memory bar keeps its fixed semantic colors: its segments are the legend's color key, and Cache/Free are composition, not load. Panel chrome complements the data: bold azure section titles sit inside dim slate-blue frames, while every gauge and value keeps its existing palette.
 
@@ -350,6 +351,9 @@ python3 tests/test_pty_layout.py --show 80
 The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…`) and diffs the pyte-parsed screen row-for-row — the strongest guarantee the port is behaviourally identical. **The Python oracle is frozen at v1.27.0**: these harnesses pin C behaviour to it from here on; if a future C layout change intentionally diverges, update or retire the golden comparison rather than editing `termmon.py`. The mock suite asserts no write lands outside the terminal grid and that box edges stay consistent. The PTY suite is the one that catches resize bugs — a mock harness never fires `SIGWINCH`, so it cannot detect stale curses geometry.
 
 ## Development Timeline
+
+### v1.33.0 (2026-12-15) — the header and footer join the palette
+The top and bottom status bars are now full-width panels on a deep-blue ground (xterm 17) carrying light periwinkle text — the brand and key glyphs (`q`, `r`, `h`, `←/→`) bold xterm 189, key labels and the clock slate-cyan xterm 109, and a dimmer status tone for `Refresh:` and the `|` separators xterm 66. On a 256-color terminal these are the exact palette slots the companion dashboard resolves its footer to, so the two apps match key-for-key. Bar text is byte-identical to before (golden tests unaffected); terminals without 256 colors keep the old reverse-video bars.
 
 ### v1.32.0 (2026-12-04) — azure titles, slate-blue frames
 - **Azure section titles + slate-blue frames** (user request): the four box titles (SYSTEM MEMORY, CPU, GPU, GPU PROCESSES) render bold azure — xterm-256 color 45 ≈ RGB(0,224,255) — and the box chrome (borders, rules, corners) renders in xterm-256 color 60 ≈ RGB(95,95,135), a blue-tinted slate chosen over the luminance-closest neutral grey in a live A/B. Below 256 colors the titles fall back to bold cyan and frames to the terminal default.
@@ -427,7 +431,7 @@ The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…
 - **Byte-identical rendering (verified)**: `tests/test_golden.py` drives both renderers with identical frozen stats (`TERMMON_FIXTURE`) in real PTYs and diffs the pyte-parsed screen — all 9 dashboard sizes (28–120 cols) and 5 help-popup sizes (including the silently-skipped tiny case) match row-for-row. Layout math is unit-tested in `tests/test_layout.c`.
 - **1s refresh cadence**: `REFRESH_INTERVAL` halved from 2s to 1s in both implementations (main loop, collector thread throttle, and footer text).
 - **Fidelity fixes found by the golden gate**: `wclear`→`werase` (clear-on-redraw caused a 35x output storm vs the Python diff-updates), codepoint-exact UTF-8 clipping at the box's right edge, legend separator truncation, `Refresh: 2s` string, `Power: …W` spacing.
-- **Build & install**: `make` (zero warnings under `-Wall -Wextra`), `make install` to `~/bin/termmon` (backs up the previous binary as `termmon.py.bak`), `make uninstall` restores it. `make test` runs unit + golden + PTY suites against both implementations.
+- **Build & install**: `make` (zero warnings under `-Wall -Wextra`), `make install` to `~/.local/bin/termmon` (backs up the previous binary as `termmon.py.bak`), `make uninstall` restores it. `make test` runs unit + golden + PTY suites against both implementations.
 
 ### v1.19.0 (2026-09-11)
 - **Stacked Used/Cache/Free RAM bar**: the single system-memory bar is now one stacked bar of three non-overlapping, colour-coded segments — 🟢 Used (green), 🔵 Cache (cyan), ⚪ Free (white) — with a colour-keyed legend giving each amount in GiB (inline beside the bar when it fits, otherwise on its own row), plus a `Total: … | Available: …` row and the swap bar. The point: memory held for mmap/file caching is now visible. A llama-server host could previously headline ~18 GiB "used" while ~90 GiB sat in buffers/cache.

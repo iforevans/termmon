@@ -151,6 +151,21 @@ int main(int argc, char **argv)
     init_pair(COLOR_HEADER, COLORS >= 256 ? 45 : COLOR_CYAN, -1);
     /* Box borders in slate-blue (see COLOR_BORDER in termmon.h). */
     init_pair(COLOR_BORDER, COLORS >= 256 ? 60 : -1, -1);
+    /* Header/footer bars in the blue footer-bar palette (see
+     * COLOR_CHROME_* in termmon.h); draw.c falls back to A_REVERSE when
+     * the terminal lacks 256 colors. */
+    if (COLORS >= 256) {
+        /* Blue ground, light periwinkle text (see termmon.h). */
+        init_pair(COLOR_CHROME_BG, 17, 17); /* fill: bg only, fg invisible */
+        init_pair(COLOR_CHROME_KEY, 189, 17);
+        init_pair(COLOR_CHROME_LABEL, 109, 17);
+        init_pair(COLOR_CHROME_STATUS, 66, 17);
+    } else {
+        init_pair(COLOR_CHROME_BG, COLOR_WHITE, COLOR_BLUE);
+        init_pair(COLOR_CHROME_KEY, COLOR_WHITE, COLOR_BLUE);
+        init_pair(COLOR_CHROME_LABEL, COLOR_CYAN, COLOR_BLUE);
+        init_pair(COLOR_CHROME_STATUS, COLOR_BLUE, COLOR_BLUE);
+    }
     cbreak();
     noecho();
     keypad(scr, TRUE);

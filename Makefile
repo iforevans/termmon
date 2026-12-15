@@ -33,13 +33,14 @@ tests/test_layout: tests/test_layout.c src/layout.o
 	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_layout.c src/layout.o -lm
 
 install: $(BIN)
-	@test -f $(HOME)/bin/termmon -a ! -f $(HOME)/bin/termmon.py.bak \
-	  && cp -p $(HOME)/bin/termmon $(HOME)/bin/termmon.py.bak || true
-	install -m 755 $(BIN) $(HOME)/bin/termmon
+	install -d $(HOME)/.local/bin
+	@test -f $(HOME)/.local/bin/termmon -a ! -f $(HOME)/.local/bin/termmon.py.bak \
+	  && cp -p $(HOME)/.local/bin/termmon $(HOME)/.local/bin/termmon.py.bak || true
+	install -m 755 $(BIN) $(HOME)/.local/bin/termmon
 
 uninstall:
-	rm -f $(HOME)/bin/termmon
-	@test -f $(HOME)/bin/termmon.py.bak \
-	  && mv $(HOME)/bin/termmon.py.bak $(HOME)/bin/termmon || true
+	rm -f $(HOME)/.local/bin/termmon
+	@test -f $(HOME)/.local/bin/termmon.py.bak \
+	  && mv $(HOME)/.local/bin/termmon.py.bak $(HOME)/.local/bin/termmon || true
 
 .PHONY: all clean test install uninstall
