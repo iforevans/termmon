@@ -323,12 +323,15 @@ One command runs everything:
 make test
 ```
 
-Which covers four harnesses; all must be clean after any change to the draw path.
+Which covers the layout, collector, golden, responsive, memory, and PTY harnesses; all must be clean after any change to the draw or collection path.
 
 ```bash
 # C unit tests — pure layout math (bar widths, largest-remainder stacking,
 # UTF-8 clipping, process-table geometry): tests/test_layout.c
 ./tests/test_layout
+
+# Collector/parser/subprocess regression tests: tests/test_collect.c
+./tests/test_collect
 
 # Golden screen diff — C port vs Python oracle on identical frozen data
 # (9 dashboard sizes 28–120 cols + 5 help-popup sizes, byte-identical
@@ -351,6 +354,20 @@ python3 tests/test_pty_layout.py --show 80
 The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…`) and diffs the pyte-parsed screen row-for-row — the strongest guarantee the port is behaviourally identical. **The Python oracle is frozen at v1.27.0**: these harnesses pin C behaviour to it from here on; if a future C layout change intentionally diverges, update or retire the golden comparison rather than editing `termmon.py`. The mock suite asserts no write lands outside the terminal grid and that box edges stay consistent. The PTY suite is the one that catches resize bugs — a mock harness never fires `SIGWINCH`, so it cannot detect stale curses geometry.
 
 ## Development Timeline
+
+### v1.33.1 (2026-12-21) — collector correctness and shutdown hardening
+- GPU parsing now checks the array bound before writing, preventing an
+  out-of-bounds write when more than eight GPUs are reported.
+- Linux GPU-process CPU percentages now parse the state token and sum the
+  correct `utime`/`stime` fields from `/proc/PID/stat` instead of reporting
+  zero.
+- Subprocess capture now has bounded reading and reaping, observes shutdown
+  between short poll slices, and lets each command caller kill and reap its
+  own child. The collector is joined without stale-PID signalling or a
+  detached-worker fallback; refresh-cadence access is mutex-protected.
+- Added `tests/test_collect.c` for GPU bounds, proc-stat parsing, normal
+  capture, EOF timeout, and shutdown cancellation. `make test` now runs this
+  collector harness alongside the existing suites.
 
 ### v1.33.0 (2026-12-15) — the header and footer join the palette
 The top and bottom status bars are now full-width panels on a deep-blue ground (xterm 17) carrying light periwinkle text — the brand and key glyphs (`q`, `r`, `h`, `←/→`) bold xterm 189, key labels and the clock slate-cyan xterm 109, and a dimmer status tone for `Refresh:` and the `|` separators xterm 66. On a 256-color terminal these are the exact palette slots the companion dashboard resolves its footer to, so the two apps match key-for-key. Bar text is byte-identical to before (golden tests unaffected); terminals without 256 colors keep the old reverse-video bars.

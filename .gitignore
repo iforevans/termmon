@@ -15,5 +15,6 @@ htmlcov/
 .ruff_cache/
 termmon
 tests/test_layout
+tests/test_collect
 *.o
 STATUS.md

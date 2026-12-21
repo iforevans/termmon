@@ -19,10 +19,11 @@ $(BIN): $(OBJ)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	rm -f $(OBJ) $(BIN) tests/test_layout
+	rm -f $(OBJ) $(BIN) tests/test_layout tests/test_collect
 
-test: tests/test_layout $(BIN)
+test: tests/test_layout tests/test_collect $(BIN)
 	./tests/test_layout
+	./tests/test_collect
 	python3 tests/test_golden.py
 	python3 tests/test_responsive_layout.py
 	python3 tests/test_mem_stacking.py
@@ -31,6 +32,9 @@ test: tests/test_layout $(BIN)
 
 tests/test_layout: tests/test_layout.c src/layout.o
 	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_layout.c src/layout.o -lm
+
+tests/test_collect: tests/test_collect.c src/collect.c src/termmon.h
+	$(CC) $(CFLAGS) -Isrc -o $@ tests/test_collect.c $(LDLIBS)
 
 install: $(BIN)
 	install -d $(HOME)/.local/bin

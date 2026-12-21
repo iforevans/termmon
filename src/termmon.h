@@ -3,9 +3,10 @@
 
 #include <ncurses.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.33.0"
+#define TERMMON_VERSION "1.33.1"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -15,7 +16,8 @@
 #define REFRESH_INTERVAL_MIN 0.5
 #define REFRESH_INTERVAL_MAX 60.0
 
-extern double g_refresh_interval;
+double get_refresh_interval(void);
+void set_refresh_interval(double seconds);
 
 #define MAX_GPU_PROCS 5
 #define MAX_CORES 256

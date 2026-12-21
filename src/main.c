@@ -12,8 +12,6 @@
 static volatile sig_atomic_t g_resized = 0;
 static volatile sig_atomic_t g_sigint = 0;
 
-double g_refresh_interval = REFRESH_INTERVAL_DEFAULT;
-
 static void usage(const char *prog)
 {
     fprintf(stderr, "Usage: %s [-i|--interval SECONDS]\n"
@@ -56,7 +54,7 @@ static int parse_args(int argc, char **argv)
             v = REFRESH_INTERVAL_MIN;
         if (v > REFRESH_INTERVAL_MAX)
             v = REFRESH_INTERVAL_MAX;
-        g_refresh_interval = v;
+        set_refresh_interval(v);
     }
     return 0;
 }
@@ -210,7 +208,7 @@ int main(int argc, char **argv)
             break;
         case 'r':
         case 'R':
-            g_refresh_interval = next_refresh_interval(g_refresh_interval);
+            set_refresh_interval(next_refresh_interval(get_refresh_interval()));
             stats_request(&app.stats);
             break;
         case 'h':

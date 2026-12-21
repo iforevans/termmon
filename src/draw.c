@@ -1324,7 +1324,7 @@ void draw(App *app, WINDOW *scr)
 
     char footer[256];
     char iv[32];
-    fmt_interval(iv, sizeof iv, g_refresh_interval);
+    fmt_interval(iv, sizeof iv, get_refresh_interval());
     int ftr_variant = 0;
     snprintf(footer, sizeof footer,
              " Refresh: %ss | q:quit r:rate h:help ←/→:process scroll ", iv);

@@ -32,6 +32,24 @@ static void mac_collect_gpus(Gpu *gpus, int *n_gpus, GpuProc *procs,
 static int mac_apple_gpu(void);
 #endif
 
+static pthread_mutex_t g_refresh_lock = PTHREAD_MUTEX_INITIALIZER;
+static double g_refresh_interval = REFRESH_INTERVAL_DEFAULT;
+
+double get_refresh_interval(void)
+{
+    pthread_mutex_lock(&g_refresh_lock);
+    double seconds = g_refresh_interval;
+    pthread_mutex_unlock(&g_refresh_lock);
+    return seconds;
+}
+
+void set_refresh_interval(double seconds)
+{
+    pthread_mutex_lock(&g_refresh_lock);
+    g_refresh_interval = seconds;
+    pthread_mutex_unlock(&g_refresh_lock);
+}
+
 #if !defined(__APPLE__)
 
 static char *trim(char *s)
@@ -463,19 +481,69 @@ void collect_sys(SysData *s)
 
 /* ---------------- external commands ---------------- */
 
-/* Shutdown coordination (see stats_stop). g_stopping tells the collector
- * "the app is quitting": run_cmd_capture refuses to spawn anything new, so
- * a quit is never followed by the *next* scheduled nvidia-smi/macmon run.
- * g_child_pid exposes the one in-flight child so stats_stop can SIGKILL it
- * instead of waiting out its full poll deadline. Cleared before waitpid,
- * so a pid read here is always still our unreaped child (never reusable). */
-static volatile int g_stopping;
-static volatile pid_t g_child_pid;
+/* Each command caller owns and reaps its own subprocess. The main thread
+ * sets g_stopping and joins the collector; it never signals a copied PID. */
+static atomic_int g_stopping = ATOMIC_VAR_INIT(0);
+
+static int child_stop_requested(void)
+{
+    return atomic_load(&g_stopping);
+}
+
+static void sleep_10ms(void)
+{
+    struct timespec ts = { 0, 10 * 1000 * 1000L };
+    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {
+        if (child_stop_requested())
+            break;
+    }
+}
+
+/* Reap a child without ever waiting forever. A normal child gets until the
+ * original command deadline; a cancelled child gets a short grace period
+ * after SIGKILL. The caller treats a grace-period expiry as a failure. */
+static int reap_child(pid_t pid, double deadline, int kill_now,
+                      int *timed_out, int *status)
+{
+    int killed = kill_now;
+    double grace_end = 0.0;
+    if (killed) {
+        kill(pid, SIGKILL);
+        grace_end = now_mono() + 1.0;
+    }
+
+    for (;;) {
+        pid_t result = waitpid(pid, status, WNOHANG);
+        if (result == pid)
+            return 0;
+        if (result < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+
+        double now = now_mono();
+        if (!killed && child_stop_requested()) {
+            kill(pid, SIGKILL);
+            killed = 1;
+            grace_end = now + 1.0;
+        }
+        if (!killed && now >= deadline) {
+            kill(pid, SIGKILL);
+            killed = 1;
+            *timed_out = 1;
+            grace_end = now + 1.0;
+        }
+        if (killed && now >= grace_end)
+            return -1;
+        sleep_10ms();
+    }
+}
 
 static int run_cmd_capture(char *const argv[], char *buf, size_t cap,
                            int timeout_ms)
 {
-    if (g_stopping)
+    if (cap == 0 || child_stop_requested())
         return -1;
     int p[2];
     if (pipe(p) != 0)
@@ -502,29 +570,46 @@ static int run_cmd_capture(char *const argv[], char *buf, size_t cap,
         _exit(127);
     }
     close(p[1]);
-    g_child_pid = pid;
 
     size_t len = 0;
     int timed_out = 0;
+    int abort_child = 0;
     double t_end = now_mono() + (double)timeout_ms / 1000.0;
     for (;;) {
+        if (child_stop_requested()) {
+            abort_child = 1;
+            break;
+        }
         double rem = (t_end - now_mono()) * 1000.0;
         if (rem <= 0.0) {
             timed_out = 1;
+            abort_child = 1;
             break;
         }
+        /* Short poll slices let shutdown interrupt a running command. */
+        int slice = rem > 50 ? 50 : (int)rem;
+        if (slice < 1)
+            slice = 1;
         struct pollfd pfd = { p[0], POLLIN, 0 };
-        int pr = poll(&pfd, 1, (int)rem);
+        int pr = poll(&pfd, 1, slice);
         if (pr < 0) {
             if (errno == EINTR)
                 continue;
+            abort_child = 1;
             break;
         }
-        if (pr == 0) {
-            timed_out = 1;
-            break;
-        }
+        if (pr == 0)
+            continue;
         for (;;) {
+            if (child_stop_requested()) {
+                abort_child = 1;
+                goto read_done;
+            }
+            if (now_mono() >= t_end) {
+                timed_out = 1;
+                abort_child = 1;
+                goto read_done;
+            }
             ssize_t n = read(p[0], buf + len, cap - 1 - len);
             if (n > 0) {
                 len += (size_t)n;
@@ -534,21 +619,23 @@ static int run_cmd_capture(char *const argv[], char *buf, size_t cap,
             }
             if (n == 0)
                 goto read_done;
+            if (errno == EINTR)
+                continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK)
                 break;
+            abort_child = 1;
             goto read_done;
         }
     }
 read_done:
     close(p[0]);
-    if (timed_out)
-        kill(pid, SIGKILL);
-    g_child_pid = 0;
-    int status;
-    if (waitpid(pid, &status, 0) < 0)
+
+    int status = 0;
+    if (reap_child(pid, t_end, abort_child, &timed_out, &status) < 0)
         return -1;
     buf[len] = 0;
-    if (timed_out || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    if (abort_child || timed_out || child_stop_requested() ||
+        !WIFEXITED(status) || WEXITSTATUS(status) != 0)
         return -1;
     if (len == 0)
         return -1;
@@ -1164,6 +1251,8 @@ static void parse_gpu_stats(char *text, Gpu *gpus, int *count)
         }
         if (!ok)
             continue;
+        if (n >= MAX_GPUS)
+            break;
         Gpu *g = &gpus[n];
         memset(g, 0, sizeof *g);
         snprintf(g->idx, sizeof g->idx, "%s", f[0]);
@@ -1192,6 +1281,41 @@ typedef struct {
 
 static ProcPrev g_proc_prev[64];
 
+/* Parse the CPU fields from a /proc/PID/stat buffer. Field 3 is the state;
+ * fields 4–15 contain the values needed here, with utime/stime at 14/15. */
+static unsigned long long proc_stat_cpu_jiffies(const char *buf)
+{
+    const char *close_paren = strrchr(buf, ')');
+    if (close_paren == NULL)
+        return 0;
+    const char *p = close_paren + 1;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '\0' || *p == '\n')
+        return 0;
+    /* Skip the single state token. */
+    while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n')
+        p++;
+
+    unsigned long long v[12];
+    int nv = 0;
+    while (nv < 12) {
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p < '0' || *p > '9')
+            break;
+        char *end;
+        v[nv] = strtoull(p, &end, 10);
+        if (end == p)
+            break;
+        nv++;
+        p = end;
+    }
+    if (nv < 12)
+        return 0;
+    return v[10] + v[11];
+}
+
 static unsigned long long proc_cpu_jiffies(int pid)
 {
     char path[64];
@@ -1199,22 +1323,7 @@ static unsigned long long proc_cpu_jiffies(int pid)
     static char buf[4096];
     if (read_whole(path, buf, sizeof buf) <= 0)
         return 0;
-    char *close_paren = strrchr(buf, ')');
-    if (close_paren == NULL)
-        return 0;
-    char *p = close_paren + 1;
-    unsigned long long v[13];
-    int nv = 0;
-    while (nv < 13) {
-        while (*p == ' ')
-            p++;
-        if (*p < '0' || *p > '9')
-            break;
-        v[nv++] = strtoull(p, &p, 10);
-    }
-    if (nv < 13)
-        return 0;
-    return v[11] + v[12];
+    return proc_stat_cpu_jiffies(buf);
 }
 
 static double proc_cpu_percent(int pid, double now)
@@ -1401,6 +1510,7 @@ void stats_init(Stats *st)
     st->pending = 0;
     st->running = 0;
     st->finished = 0;
+    st->thread_started = 0;
     memset(&st->sys, 0, sizeof st->sys);
     st->n_gpus = 0;
     st->n_procs = 0;
@@ -1409,7 +1519,7 @@ void stats_init(Stats *st)
 static void *stats_thread(void *arg)
 {
     Stats *st = (Stats *)arg;
-    double last = now_mono() - g_refresh_interval;
+    double last = now_mono() - get_refresh_interval();
 
     for (;;) {
         pthread_mutex_lock(&st->lock);
@@ -1430,7 +1540,8 @@ static void *stats_thread(void *arg)
             break;
 
         double now = now_mono();
-        if (now - last < g_refresh_interval)
+        double refresh = get_refresh_interval();
+        if (now - last < refresh)
             continue;
         last = now;
 
@@ -1461,8 +1572,13 @@ static void *stats_thread(void *arg)
 
 int stats_start(Stats *st)
 {
+    if (st->thread_started)
+        return -1;
+    atomic_store(&g_stopping, 0);
     pthread_mutex_lock(&st->lock);
     st->running = 1;
+    st->finished = 0;
+    st->pending = 0;
     pthread_mutex_unlock(&st->lock);
     if (pthread_create(&st->tid, NULL, stats_thread, st) != 0) {
         pthread_mutex_lock(&st->lock);
@@ -1482,33 +1598,9 @@ void stats_request(Stats *st)
     pthread_mutex_unlock(&st->lock);
 }
 
-/* Wait up to ms milliseconds for the worker to signal it exited.
- * Returns 1 when finished, 0 on timeout. */
-static int stats_wait_finished(Stats *st, int ms)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += ms / 1000;
-    ts.tv_nsec += (long)(ms % 1000) * 1000 * 1000;
-    if (ts.tv_nsec >= 1000000000L) {
-        ts.tv_nsec -= 1000000000L;
-        ts.tv_sec += 1;
-    }
-    pthread_mutex_lock(&st->lock);
-    while (!st->finished) {
-        /* Any non-zero return (ETIMEDOUT or EINVAL) ends the wait; never
-         * loop on an error — timedwait returns with the mutex held. */
-        if (pthread_cond_timedwait(&st->cond, &st->lock, &ts) != 0)
-            break;
-    }
-    int finished = st->finished;
-    pthread_mutex_unlock(&st->lock);
-    return finished;
-}
-
 void stats_stop(Stats *st)
 {
-    g_stopping = 1;
+    atomic_store(&g_stopping, 1);
     pthread_mutex_lock(&st->lock);
     st->running = 0;
     st->pending = 1;
@@ -1518,24 +1610,10 @@ void stats_stop(Stats *st)
     if (!st->thread_started)
         return;
 
-    /* Bound the wait like the Python reference's join(timeout=2): the
-     * worker may be parked inside a subprocess poll deadline (up to 5s
-     * per nvidia-smi call, two per refresh — ~10s of frozen screen on
-     * quit before). Give the worker a short grace to finish the current
-     * pass; if it is still stuck behind a child process, SIGKILL that
-     * child so the worker returns, then rejoin. Detaching is the last
-     * resort so quitting can never hang the UI. */
-    if (!stats_wait_finished(st, 200)) {
-        pid_t child = g_child_pid;
-        if (child > 0)
-            kill(child, SIGKILL);
-        if (stats_wait_finished(st, 2000))
-            pthread_join(st->tid, NULL);
-        else
-            pthread_detach(st->tid);
-    } else {
-        pthread_join(st->tid, NULL);
-    }
+    /* run_cmd_capture observes g_stopping between short poll slices and
+     * kills/reaps its own child. Joining therefore does not need a detached
+     * worker or a second thread signalling a potentially reused PID. */
+    pthread_join(st->tid, NULL);
     st->thread_started = 0;
 }
 
