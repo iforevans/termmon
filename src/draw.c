@@ -13,15 +13,18 @@
 #define GPU_TWO_COL_MIN 84
 #define GPU_MINI_BAR 10 /* blocks in the compact per-GPU inline bars */
 
-/* Codepoints in [a, b) (b must be inside a). */
+/* Terminal cells in [a, b) (b must be inside a). */
 static int u8_span(const char *a, const char *b)
 {
-    int n = 0;
-    for (const unsigned char *p = (const unsigned char *)a; p < (const unsigned char *)b;
-         p++)
-        if ((*p & 0xC0) != 0x80)
-            n++;
-    return n;
+    if (b <= a)
+        return 0;
+    size_t len = (size_t)(b - a);
+    if (len >= BUF)
+        len = BUF - 1;
+    char text[BUF];
+    memcpy(text, a, len);
+    text[len] = '\0';
+    return u8_len(text);
 }
 
 typedef struct {
@@ -1019,8 +1022,7 @@ static void draw_scrolled_process_line(WINDOW *scr, int y, int x, int scroll_x,
         cmd_width = 0;
     int scroll = scroll_x > 0 ? scroll_x : 0;
     u8_slice(cmd_slice, sizeof cmd_slice, command, scroll, cmd_width);
-    snprintf(visible, sizeof visible, "%.159s%.511s", fixed_visible,
-             cmd_slice);
+    snprintf(visible, sizeof visible, "%s%s", fixed_visible, cmd_slice);
     u8_fit(visible, sizeof visible, visible, view_width);
     snprintf(line, sizeof line, "│ %s │", visible);
     safe_addstr(scr, y, x, line, 0, x + width);

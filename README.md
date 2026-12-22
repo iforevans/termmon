@@ -355,6 +355,17 @@ The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…
 
 ## Development Timeline
 
+### v1.33.2 (2026-12-22) — collector and terminal-layout correctness
+- Linux CPU accounting no longer counts guest time twice and handles counter
+  resets or inconsistent idle deltas without wrapping percentages.
+- GPU rows remain visible when temperature or power is unsupported; required
+  memory and utilization fields must still be valid, finite numbers.
+- UTF-8 layout operations now measure terminal cells for wide and combining
+  text without splitting codepoints, and process scrolling clamps to the last
+  offset that renders command cells.
+- Numeric formatting is locale-independent, with stricter golden, layout,
+  collector, and PTY regression coverage.
+
 ### v1.33.1 (2026-12-21) — collector correctness and shutdown hardening
 - GPU parsing now checks the array bound before writing, preventing an
   out-of-bounds write when more than eight GPUs are reported.

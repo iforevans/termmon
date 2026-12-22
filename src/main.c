@@ -116,11 +116,14 @@ static void sync_terminal_size(WINDOW *scr)
 
 int main(int argc, char **argv)
 {
+    /* Keep machine-readable numbers and footer formatting locale-independent
+     * while retaining the terminal's UTF-8 character locale. */
+    setlocale(LC_ALL, "");
+    setlocale(LC_NUMERIC, "C");
+
     int pr = parse_args(argc, argv);
     if (pr != 0)
         return pr > 0 ? 0 : 1;
-
-    setlocale(LC_ALL, "");
 
     App app;
     memset(&app, 0, sizeof app);

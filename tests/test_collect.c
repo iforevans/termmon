@@ -12,6 +12,7 @@ int main(void)
 }
 #else
 
+#include <math.h>
 #include <string.h>
 #include <time.h>
 
@@ -80,6 +81,62 @@ static void test_proc_stat_cpu_parser(void)
         "123 (odd)name) S 1 2 3 4 5 6 7 8 9 10 100 200 300 400\n";
     CHECK(proc_stat_cpu_jiffies(odd_name) == 300);
     CHECK(proc_stat_cpu_jiffies("not a proc stat") == 0);
+}
+
+static void test_cpu_accounting(void)
+{
+    unsigned long long v[10] = { 100, 20, 30, 40, 5, 1, 2, 3, 50, 60 };
+    unsigned long long total = 0;
+    unsigned long long idle = 0;
+    CHECK(cpu_stat_totals(v, 10, &total, &idle));
+    CHECK(total == 201); /* guest fields are not counted twice */
+    CHECK(idle == 45);
+    CHECK(fabs(cpu_delta_percent(100, 50, 200, 60, 1) - 90.0) < 1e-9);
+    CHECK(cpu_delta_percent(100, 50, 200, 40, 1) == 0.0); /* idle reset */
+    CHECK(cpu_delta_percent(100, 50, 200, 150, 1) == 0.0); /* invalid delta */
+    CHECK(cpu_delta_percent(200, 50, 100, 60, 1) == 0.0); /* total reset */
+    CHECK(cpu_delta_percent(200, 60, 100, 50, 1) == 0.0); /* both reset */
+    CHECK(cpu_delta_percent(100, 50, 100, 50, 1) == 0.0); /* no elapsed time */
+    CHECK(cpu_delta_percent(100, 50, 200, 60, 0) == 0.0);
+}
+
+static void test_gpu_optional_metrics(void)
+{
+    char text[] = "0,GPU,1024,512,512,10,[N/A],[Not Supported]\n";
+    Gpu storage[1];
+    int count = 0;
+    parse_gpu_stats(text, storage, &count);
+    CHECK(count == 1);
+    CHECK(storage[0].mem_total == 1024);
+    CHECK(storage[0].temp == 0 && storage[0].power == 0);
+
+    /* Every required field is independently fatal, including non-finite
+     * numbers.  Temperature and power are the only optional fields. */
+    const char *values[6] = { "1024", "512", "512", "10", "50", "100" };
+    const char *bad_values[] = { "[N/A]", "nan", "inf" };
+    for (int field = 0; field < 6; field++) {
+        for (size_t j = 0; j < sizeof bad_values / sizeof bad_values[0]; j++) {
+            char line[256];
+            const char *v[6];
+            for (int k = 0; k < 6; k++)
+                v[k] = values[k];
+            v[field] = bad_values[j];
+            snprintf(line, sizeof line, "0,GPU,%s,%s,%s,%s,%s,%s\n",
+                     v[0], v[1], v[2], v[3], v[4], v[5]);
+            count = -1;
+            parse_gpu_stats(line, storage, &count);
+            if (field < 4) {
+                CHECK(count == 0);
+            } else {
+                CHECK(count == 1);
+                if (count == 1) {
+                    CHECK((field == 4 ? storage[0].temp : storage[0].power) == 0);
+                    CHECK(storage[0].temp == (field == 4 ? 0 : 50));
+                    CHECK(storage[0].power == (field == 5 ? 0 : 100));
+                }
+            }
+        }
+    }
 }
 
 static void test_command_capture(void)
@@ -165,7 +222,9 @@ static void test_command_shutdown_after_eof(void)
 int main(void)
 {
     test_gpu_parser_bounds();
+    test_gpu_optional_metrics();
     test_proc_stat_cpu_parser();
+    test_cpu_accounting();
     test_command_capture();
     test_command_timeout_closes_stdout();
     test_command_shutdown_cancellation();

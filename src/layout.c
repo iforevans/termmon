@@ -1,59 +1,218 @@
-/* Pure, side-effect-free layout math and UTF-8 text ops.
- * Mirrors the Python implementation codepoint-for-codepoint so the C
- * renderer produces byte-identical screens. All functions here are unit
- * testable without curses or a terminal. */
+/* Pure layout math and UTF-8 text ops. The C renderer measures terminal
+ * cells, not codepoints: ASCII and single-width UTF-8 retain the Python
+ * oracle's behavior, while wide/combining text is intentionally cell-aware. */
 #include "termmon.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #define MAX_SEGMENTS 8
 
+/* Decode one well-formed UTF-8 codepoint. Invalid input returns zero and is
+ * handled as a one-byte replacement character by the callers. */
+static size_t utf8_decode(const unsigned char *s, size_t remaining,
+                          unsigned long *cp)
+{
+    if (remaining == 0)
+        return 0;
+    if (s[0] < 0x80) {
+        *cp = s[0];
+        return 1;
+    }
+    if (s[0] >= 0xC2 && s[0] <= 0xDF) {
+        if (remaining < 2 || (s[1] & 0xC0) != 0x80)
+            return 0;
+        *cp = ((unsigned long)(s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+        return 2;
+    }
+    if (s[0] >= 0xE0 && s[0] <= 0xEF) {
+        if (remaining < 3 || (s[1] & 0xC0) != 0x80 ||
+            (s[2] & 0xC0) != 0x80)
+            return 0;
+        unsigned long value = ((unsigned long)(s[0] & 0x0F) << 12) |
+                              ((unsigned long)(s[1] & 0x3F) << 6) |
+                              (s[2] & 0x3F);
+        if (value < 0x800 || (value >= 0xD800 && value <= 0xDFFF))
+            return 0;
+        *cp = value;
+        return 3;
+    }
+    if (s[0] >= 0xF0 && s[0] <= 0xF4) {
+        if (remaining < 4 || (s[1] & 0xC0) != 0x80 ||
+            (s[2] & 0xC0) != 0x80 || (s[3] & 0xC0) != 0x80)
+            return 0;
+        unsigned long value = ((unsigned long)(s[0] & 0x07) << 18) |
+                              ((unsigned long)(s[1] & 0x3F) << 12) |
+                              ((unsigned long)(s[2] & 0x3F) << 6) |
+                              (s[3] & 0x3F);
+        if (value < 0x10000 || value > 0x10FFFF)
+            return 0;
+        *cp = value;
+        return 4;
+    }
+    return 0;
+}
+
+/* wcwidth() is locale-dependent: in the C locale it rejects every non-ASCII
+ * codepoint. Keep the common Unicode ranges deterministic so numeric locale
+ * handling never changes terminal geometry. */
+static int unicode_cell_width(unsigned long cp)
+{
+    if ((cp >= 0x0300 && cp <= 0x036F) ||
+        (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+        (cp >= 0x1DC0 && cp <= 0x1DFF) ||
+        (cp >= 0x20D0 && cp <= 0x20FF) ||
+        (cp >= 0xFE20 && cp <= 0xFE2F) ||
+        (cp >= 0xFE00 && cp <= 0xFE0F) ||
+        (cp >= 0xE0100 && cp <= 0xE01EF) ||
+        cp == 0x200B || cp == 0x200C || cp == 0x200D ||
+        cp == 0x2060 || cp == 0xFEFF)
+        return 0;
+    if ((cp >= 0x1100 && cp <= 0x115F) ||
+        (cp >= 0x2E80 && cp <= 0xA4CF) ||
+        (cp >= 0xAC00 && cp <= 0xD7A3) ||
+        (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFE10 && cp <= 0xFE19) ||
+        (cp >= 0xFE30 && cp <= 0xFE6F) ||
+        (cp >= 0xFF00 && cp <= 0xFF60) ||
+        (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+        (cp >= 0x1F300 && cp <= 0x1FAFF) ||
+        (cp >= 0x20000 && cp <= 0x3FFFD))
+        return 2;
+    return 1;
+}
+
+/* Return the terminal-cell width of one codepoint. A ZWJ joins the following
+ * visible codepoint into the preceding emoji cluster instead of charging for
+ * every emoji in the sequence. */
+static int utf8_width(unsigned long cp, int *join)
+{
+    if (cp == 0x200D) {
+        *join = 1;
+        return 0;
+    }
+    if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp < 0xA0)) {
+        *join = 0;
+        return 1;
+    }
+    int width = wcwidth((wchar_t)cp);
+    if (width < 0)
+        width = unicode_cell_width(cp);
+    if (width == 0)
+        return 0; /* combining mark/variation selector: preserve join state */
+    if (*join) {
+        *join = 0;
+        return 0;
+    }
+    *join = 0;
+    return width;
+}
+
+static size_t utf8_next(const unsigned char **p, size_t remaining,
+                        unsigned long *cp, int *width, int *join, int *valid)
+{
+    const unsigned char *s = *p;
+    size_t len = utf8_decode(s, remaining, cp);
+    *valid = len != 0;
+    if (len == 0) {
+        len = 1;
+        *cp = *s;
+    }
+    *width = utf8_width(*cp, join);
+    *p = s + len;
+    return len;
+}
+
+static int utf8_append(char *dst, size_t cap, size_t *used,
+                       const unsigned char *src, size_t len,
+                       unsigned long cp, int valid)
+{
+    if (!valid || cp < 0x20 || cp == 0x7F ||
+        (cp >= 0x80 && cp < 0xA0)) {
+        if (*used + 1 >= cap)
+            return 0;
+        dst[(*used)++] = '?';
+        return 1;
+    }
+    if (*used + len >= cap)
+        return 0;
+    memmove(dst + *used, src, len);
+    *used += len;
+    return 1;
+}
+
 int u8_len(const char *s)
 {
-    int n = 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
-        if ((*p & 0xC0) != 0x80)
-            n++;
-    return n;
+    int cells = 0;
+    int join = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    size_t remaining = strlen(s);
+    while (*p) {
+        unsigned long cp;
+        int width, valid;
+        remaining -= utf8_next(&p, remaining, &cp, &width, &join, &valid);
+        if (width > 0)
+            cells += width;
+    }
+    return cells;
 }
 
 const char *u8_skip(const char *s, int n)
 {
+    if (n <= 0)
+        return s;
     const unsigned char *p = (const unsigned char *)s;
-    while (*p && n > 0) {
-        do {
-            p++;
-        } while (*p && (*p & 0xC0) == 0x80);
-        n--;
+    size_t remaining = strlen(s);
+    int cells = 0;
+    int join = 0;
+    while (*p) {
+        const unsigned char *next = p;
+        unsigned long cp;
+        int width, valid, next_join = join;
+        size_t len = utf8_next(&next, remaining, &cp, &width, &next_join,
+                               &valid);
+        if (cells >= n && width > 0)
+            break;
+        p = next;
+        remaining -= len;
+        join = next_join;
+        if (width > 0)
+            cells += width;
     }
     return (const char *)p;
 }
 
-void u8_clip(char *dst, size_t cap, const char *src, int maxcp)
+void u8_clip(char *dst, size_t cap, const char *src, int max_cells)
 {
-    size_t i = 0;
-    int cp = 0;
-    const unsigned char *p = (const unsigned char *)src;
     if (cap == 0)
         return;
-    while (*p && cp < maxcp) {
-        const unsigned char *q = p;
-        size_t j = i;
-        do {
-            if (j + 1 >= cap) /* codepoint would not fit the buffer */
-                goto done;
-            q++;
-            j++;
-        } while (*q && (*q & 0xC0) == 0x80);
-        memcpy(dst + i, p, (size_t)(q - p));
-        i = j;
-        p = q;
-        cp++;
+    if (max_cells <= 0) {
+        dst[0] = '\0';
+        return;
     }
-done:
-    dst[i] = '\0';
+
+    size_t used = 0;
+    int cells = 0;
+    int join = 0;
+    const unsigned char *p = (const unsigned char *)src;
+    size_t remaining = strlen(src);
+    while (*p) {
+        const unsigned char *s = p;
+        unsigned long cp;
+        int width, valid;
+        size_t len = utf8_next(&p, remaining, &cp, &width, &join, &valid);
+        remaining -= len;
+        if (width > 0 && cells + width > max_cells)
+            break;
+        if (!utf8_append(dst, cap, &used, s, len, cp, valid))
+            break;
+        if (width > 0)
+            cells += width;
+    }
+    dst[used] = '\0';
 }
 
 void u8_slice(char *dst, size_t cap, const char *src, int skip, int count)
@@ -63,42 +222,61 @@ void u8_slice(char *dst, size_t cap, const char *src, int skip, int count)
 
 void u8_fit(char *dst, size_t cap, const char *src, int n)
 {
-    size_t i;
-    int cp;
     if (cap == 0)
         return;
     u8_clip(dst, cap, src, n);
-    i = strlen(dst);
-    cp = u8_len(dst);
-    while (cp < n && i + 1 < cap) {
+    size_t i = strlen(dst);
+    int cells = u8_len(dst);
+    while (cells < n && i + 1 < cap) {
         dst[i++] = ' ';
-        cp++;
+        cells++;
     }
     dst[i] = '\0';
 }
 
 void u8_center(char *dst, size_t cap, const char *src, int width)
 {
-    size_t i = 0;
-    int len = u8_len(src);
-    int blen = (int)strlen(src);
     if (cap == 0)
         return;
+    int len = u8_len(src);
     if (width <= len) {
-        size_t ncopy = (size_t)blen < cap - 1 ? (size_t)blen : cap - 1;
-        memcpy(dst, src, ncopy);
-        dst[ncopy] = '\0';
+        /* Preserve the existing center helper's behavior: when the source
+         * is already too wide, clip only by the destination byte capacity. */
+        u8_clip(dst, cap, src, u8_len(src));
         return;
     }
+
     int marg = width - len;
-    int p = marg / 2 + (marg & width & 1); /* CPython str.center rule */
-    for (int k = 0; k < p && i + 1 < cap; k++)
-        dst[i++] = ' ';
-    for (int k = 0; k < blen && i + 1 < cap; k++)
-        dst[i++] = src[k];
-    for (int k = marg - p; k > 0 && i + 1 < cap; k--)
-        dst[i++] = ' ';
-    dst[i] = '\0';
+    int left = marg / 2 + (marg & width & 1); /* CPython str.center rule */
+    int right = marg - left;
+    /* Center is infrequent; a copy makes in-place calls safe even when the
+     * destination and source are the same buffer. */
+    char *copy = malloc(strlen(src) + 1);
+    if (copy == NULL) {
+        u8_clip(dst, cap, src, width);
+        return;
+    }
+    strcpy(copy, src);
+
+    size_t used = 0;
+    for (int k = 0; k < left && used + 1 < cap; k++)
+        dst[used++] = ' ';
+    const unsigned char *p = (const unsigned char *)copy;
+    size_t remaining = strlen(copy);
+    int join = 0;
+    while (*p) {
+        const unsigned char *s = p;
+        unsigned long cp;
+        int width, valid;
+        size_t n = utf8_next(&p, remaining, &cp, &width, &join, &valid);
+        remaining -= n;
+        if (!utf8_append(dst, cap, &used, s, n, cp, valid))
+            break;
+    }
+    for (int k = 0; k < right && used + 1 < cap; k++)
+        dst[used++] = ' ';
+    dst[used] = '\0';
+    free(copy);
 }
 
 int bar_width(int bw, int two_col, int overhead)
@@ -301,33 +479,35 @@ static const char *basename_of(const char *s)
 
 int proc_command(char *dst, size_t cap, const GpuProc *p)
 {
+    if (cap == 0)
+        return 0;
     char tmp[1024];
     size_t pos = 0;
     char copy[544];
 
     if (p->cmdline[0] != '\0') {
         snprintf(copy, sizeof copy, "%s", p->cmdline);
-        /* tokenize on whitespace runs, like Python str.split() */
-        char *tokv[64];
-        int ntok = 0;
+        /* Tokenize on whitespace runs like Python str.split(), but do not
+         * impose a token-count limit: every argument remains scrollable. */
         char *save = NULL;
-        for (char *t = strtok_r(copy, " \t\n\v\f\r", &save);
-             t != NULL && ntok < 64; t = strtok_r(NULL, " \t\n\v\f\r", &save))
-            tokv[ntok++] = t;
-        if (ntok > 0) {
-            const char *base = basename_of(tokv[0]);
-            int w = snprintf(tmp + pos, sizeof tmp - pos, "%s", base);
-            if (w < 0 || (size_t)w >= sizeof tmp - pos)
-                goto trunc;
-            pos += (size_t)w;
-            for (int i = 1; i < ntok; i++) {
-                w = snprintf(tmp + pos, sizeof tmp - pos, " %s", tokv[i]);
+        char *first = strtok_r(copy, " \t\n\v\f\r", &save);
+        if (first != NULL) {
+            const char *base = basename_of(first);
+            int w = snprintf(tmp, sizeof tmp, "%s", base);
+            if (w < 0) {
+                tmp[0] = '\0';
+            } else {
+                pos = (size_t)w < sizeof tmp ? (size_t)w : sizeof tmp - 1;
+            }
+            for (char *t = strtok_r(NULL, " \t\n\v\f\r", &save);
+                 t != NULL && pos + 1 < sizeof tmp;
+                 t = strtok_r(NULL, " \t\n\v\f\r", &save)) {
+                w = snprintf(tmp + pos, sizeof tmp - pos, " %s", t);
                 if (w < 0 || (size_t)w >= sizeof tmp - pos)
-                    goto trunc;
+                    break;
                 pos += (size_t)w;
             }
-        trunc:
-            snprintf(dst, cap, "%s", tmp);
+            u8_clip(dst, cap, tmp, u8_len(tmp));
             return u8_len(dst);
         }
     }
@@ -347,7 +527,8 @@ int proc_command(char *dst, size_t cap, const GpuProc *p)
         size_t slen = strlen(start);
         while (slen > 0 && (start[slen - 1] == ' ' || start[slen - 1] == '\t'))
             start[--slen] = '\0';
-        snprintf(dst, cap, "%s", basename_of(start));
+        const char *base = basename_of(start);
+        u8_clip(dst, cap, base, u8_len(base));
         return u8_len(dst);
     }
 }
@@ -358,19 +539,28 @@ int gpu_process_fixed_prefix(char *dst, size_t cap, const GpuProc *p)
     char memtxt[32];
     char cputxt[32];
     char hosttxt[32];
+    char tmp[512];
 
+    if (cap == 0)
+        return 0;
     u8_fit(user8, sizeof user8, p->user, 8);
     snprintf(memtxt, sizeof memtxt, "%.0fM", p->gpu_mem_mb);
     snprintf(cputxt, sizeof cputxt, "%5.1f%%", p->cpu_pct);
     snprintf(hosttxt, sizeof hosttxt, "%.0fM", p->host_mem_mb);
-    snprintf(dst, cap,
-             "%-7d %-8s %-3s %-4s %5s %8s %6s %8s ",
+    /* user8 is already padded to eight terminal cells; using %-8s here
+     * would count its UTF-8 bytes instead of those cells. Format into a
+     * temporary buffer so a small destination can never split UTF-8. */
+    snprintf(tmp, sizeof tmp,
+             "%-7d %s %-3s %-4s %5s %8s %6s %8s ",
              p->pid, user8, "0", "C", "--", memtxt, cputxt, hosttxt);
-    return (int)strlen(dst);
+    u8_clip(dst, cap, tmp, u8_len(tmp));
+    return u8_len(dst);
 }
 
 int gpu_process_header(char *dst, size_t cap)
 {
+    if (cap == 0)
+        return 0;
     snprintf(dst, cap,
              "%-7s %-8s %-3s %-4s %5s %8s %6s %8s %s",
              "PID", "USER", "DEV", "TYPE", "GPU", "GPU MEM", "CPU",
@@ -383,21 +573,49 @@ int gpu_process_header_len(void)
     return 57;
 }
 
+static int max_scroll_for_command(const char *cmd, int cmd_width)
+{
+    if (cmd_width <= 0)
+        return 0;
+    int len = u8_len(cmd);
+    int max = len - cmd_width;
+    if (max < 0)
+        max = 0;
+
+    /* A skip can land inside a wide glyph, and u8_skip() then advances past
+     * that glyph.  At the nominal maximum this can leave an empty viewport
+     * (for example, a one-cell viewport with "A界").  Back off to the last
+     * offset that actually renders some command cells. */
+    char slice[1024];
+    while (max > 0) {
+        u8_slice(slice, sizeof slice, cmd, max, cmd_width);
+        if (u8_len(slice) > 0)
+            break;
+        max--;
+    }
+    return max;
+}
+
 int max_process_scroll(int bw, const GpuProc *procs, int n_procs)
 {
     int view_width = bw - 4 > 1 ? bw - 4 : 1;
-    int cmd_width = view_width - gpu_process_header_len();
-    if (cmd_width < 1)
-        cmd_width = 1;
     int best = 0;
     for (int i = 0; i < n_procs; i++) {
+        char fixed[128];
+        char fixed_visible[160];
         char cmd[1024];
+        gpu_process_fixed_prefix(fixed, sizeof fixed, &procs[i]);
         proc_command(cmd, sizeof cmd, &procs[i]);
-        int len = u8_len(cmd);
-        if (len > best)
-            best = len;
+        /* Match draw_scrolled_process_line(): clip the actual prefix first,
+         * then derive the command area. If no command cell is visible,
+         * scrolling cannot reveal anything and must stay at zero. */
+        u8_clip(fixed_visible, sizeof fixed_visible, fixed, view_width);
+        int cmd_width = view_width - u8_len(fixed_visible);
+        int row_max = max_scroll_for_command(cmd, cmd_width);
+        if (row_max > best)
+            best = row_max;
     }
-    return best - cmd_width > 0 ? best - cmd_width : 0;
+    return best;
 }
 
 void fmt_interval(char *dst, size_t cap, double v)

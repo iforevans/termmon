@@ -5,6 +5,7 @@
 #include "termmon.h"
 
 #include <assert.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -52,6 +53,75 @@ static void test_utf8_helpers(void)
     CHECK(u8_len(buf) == 34);
     u8_center(buf, sizeof buf, "012345678901234567890", 10); /* width <= len */
     CHECK(strcmp(buf, "012345678901234567890") == 0);
+
+    /* Terminal cells, not codepoints: U+754C (界) occupies two cells. */
+    CHECK(u8_len("A\xE7\x95\x8C" "B") == 4);
+    u8_clip(buf, sizeof buf, "A\xE7\x95\x8C" "B", 3);
+    CHECK(strcmp(buf, "A\xE7\x95\x8C") == 0);
+    u8_fit(buf, sizeof buf, "\xE7\x95\x8C", 3);
+    CHECK(strcmp(buf, "\xE7\x95\x8C ") == 0);
+    u8_slice(buf, sizeof buf, "A\xE7\x95\x8C" "B", 1, 2);
+    CHECK(strcmp(buf, "\xE7\x95\x8C") == 0);
+
+    /* Combining marks add no cells and remain attached to their base. */
+    CHECK(u8_len("e\xCC\x81") == 1);
+    u8_clip(buf, sizeof buf, "e\xCC\x81", 1);
+    CHECK(strcmp(buf, "e\xCC\x81") == 0);
+
+    /* Wide glyphs are never split at clip or slice boundaries.  Skipping
+     * into a two-cell glyph advances to the next whole glyph. */
+    u8_clip(buf, sizeof buf, "A\xE7\x95\x8C" "B", 2);
+    CHECK(strcmp(buf, "A") == 0);
+    u8_slice(buf, sizeof buf, "A\xE7\x95\x8C" "B", 2, 2);
+    CHECK(strcmp(buf, "B") == 0);
+    u8_slice(buf, sizeof buf, "A\xE7\x95\x8C" "B", 3, 2);
+    CHECK(strcmp(buf, "B") == 0);
+    u8_slice(buf, sizeof buf, "A\xE7\x95\x8C" "B", 4, 2);
+    CHECK(strcmp(buf, "") == 0);
+
+    /* Combining marks and ZWJ sequences stay intact when their base fits. */
+    u8_slice(buf, sizeof buf, "e\xCC\x81x", 1, 1);
+    CHECK(strcmp(buf, "x") == 0);
+    CHECK(u8_len("\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA9") == 2);
+    u8_clip(buf, sizeof buf,
+            "\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA9", 2);
+    CHECK(strcmp(buf, "\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA9") == 0);
+
+    /* In-place operations must not leave a partial UTF-8 sequence. */
+    snprintf(buf, sizeof buf, "%s", "A\xE7\x95\x8C" "B");
+    u8_clip(buf, sizeof buf, buf, 2);
+    CHECK(strcmp(buf, "A") == 0);
+    snprintf(buf, sizeof buf, "%s", "A\xE7\x95\x8C" "B");
+    u8_fit(buf, sizeof buf, buf, 3);
+    CHECK(strcmp(buf, "A\xE7\x95\x8C") == 0);
+    snprintf(buf, sizeof buf, "%s", "A\xE7\x95\x8C" "B");
+    u8_slice(buf, sizeof buf, buf, 2, 2);
+    CHECK(strcmp(buf, "B") == 0);
+    snprintf(buf, sizeof buf, "%s", "A\xE7\x95\x8C" "B");
+    u8_center(buf, sizeof buf, buf, 6);
+    CHECK(u8_len(buf) == 6);
+
+    /* Truncated and malformed input is replaced, never emitted as UTF-8
+     * fragments or read past the terminating NUL. */
+    const char invalid[] = { (char)0xF0, '(', 0 };
+    u8_clip(buf, sizeof buf, invalid, 10);
+    CHECK(strcmp(buf, "?(") == 0);
+    const char truncated[] = { (char)0xF0, (char)0x9F, (char)0x91, 0 };
+    u8_clip(buf, sizeof buf, truncated, 10);
+    CHECK(strcmp(buf, "???") == 0);
+    const char continuation[] = { (char)0x80, 0 };
+    u8_clip(buf, sizeof buf, continuation, 10);
+    CHECK(strcmp(buf, "?") == 0);
+
+    /* Tiny destinations stop before a codepoint rather than truncating it. */
+    char small[2];
+    u8_clip(small, sizeof small, "\xE7\x95\x8C", 2);
+    CHECK(small[0] == '\0');
+    u8_clip(small, sizeof small, "A\xE7\x95\x8C", 2);
+    CHECK(strcmp(small, "A") == 0);
+    small[0] = 'x';
+    u8_fit(small, 0, small, 4);
+    CHECK(small[0] == 'x'); /* cap zero is a no-op */
 }
 
 static void test_bar_width(void)
@@ -140,7 +210,7 @@ static void test_mem_segments(void)
 static void test_proc_command(void)
 {
     GpuProc p;
-    char cmd[256];
+    char cmd[1024];
 
     memset(&p, 0, sizeof p);
     snprintf(p.cmdline, sizeof p.cmdline,
@@ -161,6 +231,18 @@ static void test_proc_command(void)
     p.process_name[0] = '\0';
     proc_command(cmd, sizeof cmd, &p);
     CHECK(strcmp(cmd, "unknown") == 0);
+
+    /* More than the old 64-token limit must remain reachable by scrolling. */
+    char long_cmd[512] = "app";
+    for (int i = 0; i < 80; i++) {
+        char arg[16];
+        snprintf(arg, sizeof arg, " arg%02d", i);
+        strcat(long_cmd, arg);
+    }
+    snprintf(p.cmdline, sizeof p.cmdline, "%s", long_cmd);
+    proc_command(cmd, sizeof cmd, &p);
+    CHECK(strstr(cmd, "arg79") != NULL);
+    CHECK(u8_len(cmd) == (int)strlen(cmd));
 }
 
 static void test_process_table(void)
@@ -198,8 +280,41 @@ static void test_process_table(void)
     memcpy(procs, &p, sizeof procs);
     int ms = max_process_scroll(120, procs, 1); /* view 116, area 59 */
     CHECK(ms == (longlen > 59 ? longlen - 59 : 0));
-    ms = max_process_scroll(30, procs, 1); /* view 26 < header → area 1 */
-    CHECK(ms == (longlen > 1 ? longlen - 1 : 0));
+    ms = max_process_scroll(30, procs, 1); /* no command cells are visible */
+    CHECK(ms == 0);
+    ms = max_process_scroll(61, procs, 1); /* 57-cell prefix fills the view */
+    CHECK(ms == 0);
+
+    /* Match the renderer when a wide glyph cannot fit in the command area.
+     * At bw=62 the prefix leaves one cell; the nominal tail offset for "A界"
+     * is empty, so the clamp must back off to the offset showing "A". */
+    memset(&p, 0, sizeof p);
+    p.pid = 1;
+    snprintf(p.user, sizeof p.user, "u");
+    snprintf(p.cmdline, sizeof p.cmdline, "A\xE7\x95\x8C");
+    memcpy(procs, &p, sizeof procs);
+    proc_command(cmd, sizeof cmd, &p);
+    ms = max_process_scroll(62, procs, 1);
+    CHECK(ms == 0);
+    char slice[512];
+    u8_slice(slice, sizeof slice, cmd, ms, 1);
+    CHECK(strcmp(slice, "A") == 0);
+
+    /* With two command cells the same command can show the whole glyph at
+     * the final offset. */
+    ms = max_process_scroll(63, procs, 1);
+    CHECK(ms == 1);
+    u8_slice(slice, sizeof slice, cmd, ms, 2);
+    CHECK(strcmp(slice, "\xE7\x95\x8C") == 0);
+
+    /* A following ASCII cell remains reachable at the maximum offset. */
+    snprintf(p.cmdline, sizeof p.cmdline, "A\xE7\x95\x8C" "B");
+    memcpy(procs, &p, sizeof procs);
+    proc_command(cmd, sizeof cmd, &p);
+    ms = max_process_scroll(62, procs, 1);
+    CHECK(ms == 3);
+    u8_slice(slice, sizeof slice, cmd, ms, 1);
+    CHECK(strcmp(slice, "B") == 0);
 }
 
 static void test_fmt_interval(void)
@@ -285,6 +400,8 @@ static void test_cpu_core_columns(void)
 
 int main(void)
 {
+    setlocale(LC_ALL, "");
+    setlocale(LC_NUMERIC, "C");
     test_utf8_helpers();
     test_bar_width();
     test_bar_filled();

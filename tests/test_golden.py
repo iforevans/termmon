@@ -22,6 +22,7 @@ import struct
 import fcntl
 import termios
 import tempfile
+from collections import Counter
 
 import pyte
 
@@ -175,14 +176,18 @@ def test_cpu_grid_invariant():
     for cols, rows in SIZES:
         lines = screen_of(render_c(cols, rows), cols, rows)
         top, bot = _cpu_box_span(lines)
-        if top is None:
+        if top is None or bot is None:
+            bad[(cols, rows)] = ['CPU box not found']
             continue
         for y in range(top + 1, bot):
             ln = lines[y]
             body = ln.strip()
             if not body or set(body) <= set('│─ '):
                 continue
-            if 'CPU:' in ln:  # summary bar row
+            if re.search(r'\bCPU\d+:', ln):
+                bad.setdefault((cols, rows), []).append((y, ln))
+                continue
+            if 'CPU:' in ln:  # single overall summary bar row
                 continue
             if not re.search(r'(Core\s*)?\d+:', ln):
                 bad.setdefault((cols, rows), []).append((y, ln))
@@ -241,49 +246,102 @@ def test_fx80_grid_no_summary_collapse():
         if any('CPU0:' in ln for ln in body):
             bad[(cols, rows)] = ['socket summary fallback rendered'] + body
             continue
-        seen = set()
+        seen = Counter()
         for ln in body:
             for m in re.finditer(r'(?<![A-Za-z])(\d+):', ln):
-                seen.add(int(m.group(1)))
-        missing = sorted(set(range(80)) - seen)
-        if missing:
-            bad[(cols, rows)] = [f'missing core labels: {missing}']
+                seen[int(m.group(1))] += 1
+        expected = Counter(range(80))
+        if seen != expected:
+            missing = sorted(set(range(80)) - set(seen))
+            duplicates = {k: v for k, v in seen.items() if v != 1}
+            extra = sorted(set(seen) - set(range(80)))
+            bad[(cols, rows)] = [
+                f'core labels mismatch: missing={missing}, '
+                f'duplicates/extra={duplicates}, extra={extra}'
+            ]
     assert not bad, f"grid collapse: {bad!r}"
+
+
+# The only permitted C/Python difference is the short-size CPU body: the
+# frozen Python oracle draws two micro-grid rows, while C draws one overall
+# summary row.  These are complete rows from the frozen fixture, including
+# spacing, so an unrelated CPU-box change cannot hide in the exemption.
+CPU_DIVERGENCE_BODIES = {
+    (60, 28): (
+        [' │   0%    14%    28%    42%    56%    70%    84%    98%  │ ',
+         ' │   7%    21%    35%    49%    63%    77%    91%     5%  │ '],
+        [' │ CPU: ████░░░░░░░░░░░░░░░░  23.4%                       │ '],
+    ),
+    (50, 26): (
+        [' │  0%  14%   28%   42%   56%   70%   84%   98% │ ',
+         ' │  7%  21%   35%   49%   63%   77%   91%    5% │ '],
+        [' │ CPU: ████░░░░░░░░░░░░░░░░  23.4%             │ '],
+    ),
+}
+
+
+def compare_lines(cols, rows, py_lines, c_lines):
+    """Compare two rendered screens; kept pure so negative cases are testable."""
+    diffs = []
+    pt, pb = _cpu_box_span(py_lines)
+    ct, cb = _cpu_box_span(c_lines)
+
+    if pt is None or pb is None or ct is None or cb is None:
+        diffs.append((-1, 'CPU box spans present',
+                      f'py={(pt, pb)} c={(ct, cb)}'))
+    if not py_lines[-1].strip() or not c_lines[-1].strip():
+        diffs.append((-1, 'application footer present',
+                      f'py={py_lines[-1]!r} c={c_lines[-1]!r}'))
+
+    if not diffs and py_lines == c_lines:
+        pass
+    elif not diffs and (cols, rows) not in CPU_DIVERGENCE_BODIES:
+        for y, (a, b) in enumerate(itertools.zip_longest(
+                py_lines, c_lines, fillvalue='')):
+            if a != b:
+                diffs.append((y, a, b))
+    elif not diffs:
+        # The C summary is exactly one row shorter.  Everything outside the
+        # body must match, including the title, rule, CPU footer, and all
+        # subsequent rows.  The only suffix normalization is the one known
+        # blank row before the application footer in C.
+        expected_py, expected_c = CPU_DIVERGENCE_BODIES[(cols, rows)]
+        if pt != ct or pb != cb + 1:
+            diffs.append((-1, 'documented CPU box geometry',
+                          f'py={(pt, pb)} c={(ct, cb)}'))
+        else:
+            for y in range(pt):
+                if py_lines[y] != c_lines[y]:
+                    diffs.append((y, py_lines[y], c_lines[y]))
+            for y in (pt, pt + 1):
+                if py_lines[y] != c_lines[y]:
+                    diffs.append((y, py_lines[y], c_lines[y]))
+            if py_lines[pb] != c_lines[cb]:
+                diffs.append((pb, py_lines[pb], c_lines[cb]))
+            if py_lines[pt + 2:pb] != expected_py or \
+                    c_lines[ct + 2:cb] != expected_c:
+                diffs.append((-1, 'exact documented CPU body difference',
+                              f'py={py_lines[pt + 2:pb]!r} '
+                              f'c={c_lines[ct + 2:cb]!r}'))
+
+            psuf = py_lines[pb + 1:]
+            csuf = c_lines[cb + 1:]
+            suffix_ok = (
+                len(csuf) == len(psuf) + 1 and len(csuf) >= 2 and
+                not csuf[-2].strip() and
+                psuf[-1] == csuf[-1] and
+                psuf == csuf[:-2] + csuf[-1:]
+            )
+            if not suffix_ok:
+                diffs.append((-1, 'suffix except one footer slack row', ''))
+
+    return diffs
 
 
 def compare(cols, rows, show=False):
     py_lines = screen_of(render_py(cols, rows), cols, rows)
     c_lines = screen_of(render_c(cols, rows), cols, rows)
-    diffs = []
-    pt, pb = _cpu_box_span(py_lines)
-    ct, cb = _cpu_box_span(c_lines)
-    # INTENTIONAL DIVERGENCE (v1.29): the C renderer only draws the per-core
-    # grid when every cell keeps a real bar ("N:" label + bar); a plan that
-    # would degrade to bare micro "23%" cells falls back to the summary bar
-    # (user report: on a 132x38 iPad the frozen oracle's micro tier paints a
-    # wall of unlabeled percentages that reads as broken). Wherever the two
-    # CPU boxes differ, compare everything ABOVE the box byte-for-byte and
-    # everything from the box FOOTER DOWN as a suffix (the boxes may differ
-    # in height), plus the C-only rule in test_cpu_grid_invariant.
-    cpu_diverged = (pt != ct or pb != cb or
-                    py_lines[pt + 1:pb] != c_lines[ct + 1:cb]) \
-        if pt is not None and ct is not None else False
-    if cpu_diverged:
-        for y in range(min(pt, ct)):
-            if py_lines[y] != c_lines[y]:
-                diffs.append((y, py_lines[y], c_lines[y]))
-        # Boxes below the CPU box may start one row earlier/later with the
-        # CPU box height delta, so compare their ordered non-blank content
-        # (box alignment itself is pinned by the PTY layout harness).
-        psuf = [ln for ln in py_lines[pb:] if ln.strip()]
-        csuf = [ln for ln in c_lines[cb:] if ln.strip()]
-        for a, b in itertools.zip_longest(psuf, csuf, fillvalue=''):
-            if a != b:
-                diffs.append((pb, a, b))
-    else:
-        for y, (a, b) in enumerate(zip(py_lines, c_lines)):
-            if a != b:
-                diffs.append((y, a, b))
+    diffs = compare_lines(cols, rows, py_lines, c_lines)
     if show:
         print(f"--- {cols}x{rows} ---")
         for y in range(rows):
@@ -291,6 +349,59 @@ def compare(cols, rows, show=False):
                 print(f"{y:2d} P|{py_lines[y]}|")
                 print(f"   C|{c_lines[y]}|")
     return diffs
+
+
+def _synthetic_divergence(cols, rows):
+    """Build the exact allowed divergence without spawning either app."""
+    expected_py, expected_c = CPU_DIVERGENCE_BODIES[(cols, rows)]
+    py_lines = [''] * rows
+    c_lines = [''] * rows
+    top = 2
+    py_bottom = top + 4
+    c_bottom = py_bottom - 1
+    for y in range(top):
+        py_lines[y] = c_lines[y] = f'prefix {y}'
+    title = ' │ CPU: Usage'
+    rule = ' │────'
+    footer = ' └────┘'
+    py_lines[top] = c_lines[top] = title
+    py_lines[top + 1] = c_lines[top + 1] = rule
+    py_lines[top + 2:py_bottom] = expected_py
+    c_lines[top + 2:c_bottom] = expected_c
+    py_lines[py_bottom] = c_lines[c_bottom] = footer
+    suffix = [f'suffix {y}' for y in range(rows - py_bottom - 1)]
+    suffix[-1] = 'application footer'
+    py_lines[py_bottom + 1:] = suffix
+    c_lines[c_bottom + 1:] = suffix[:-1] + [''] + [suffix[-1]]
+    return py_lines, c_lines
+
+
+def test_comparator_guards():
+    for cols, rows in CPU_DIVERGENCE_BODIES:
+        py_lines, c_lines = _synthetic_divergence(cols, rows)
+        assert compare_lines(cols, rows, py_lines, c_lines) == []
+        assert compare_lines(cols, rows, py_lines, py_lines) == []
+
+        # Missing CPU-box or application-footer spans must never be exempted.
+        missing_cpu = py_lines.copy()
+        missing_cpu[py_lines.index(' └────┘')] = 'missing CPU footer'
+        assert compare_lines(cols, rows, missing_cpu, c_lines)
+        missing_footer = c_lines.copy()
+        missing_footer[-1] = ''
+        assert compare_lines(cols, rows, py_lines, missing_footer)
+
+        # The one permitted blank suffix row and every other suffix row are
+        # pinned; changing either must fail rather than normalize away.
+        changed_slack = c_lines.copy()
+        changed_slack[-2] = 'not blank'
+        assert compare_lines(cols, rows, py_lines, changed_slack)
+        changed_suffix = c_lines.copy()
+        changed_suffix[-3] = 'changed suffix'
+        assert compare_lines(cols, rows, py_lines, changed_suffix)
+
+        # The exception is size-specific: the same screens at another size
+        # must go through the ordinary row-by-row comparison.
+        assert compare_lines(cols + 1, rows, py_lines, c_lines)
 
 
 SIZES = [(120, 44), (100, 34), (80, 30), (70, 30), (60, 28),
@@ -313,8 +424,11 @@ POPUP_SIZES = [(100, 34), (80, 30), (40, 26), (30, 12), (26, 8)]
 def compare_popup(cols, rows):
     py_lines = screen_of(render_py(cols, rows, key=b'h'), cols, rows)
     c_lines = screen_of(render_c(cols, rows, key=b'h'), cols, rows)
-    return [(y, a, b) for y, (a, b) in enumerate(zip(py_lines, c_lines))
-            if a != b]
+    diffs = [(y, a, b) for y, (a, b) in enumerate(zip(py_lines, c_lines))
+             if a != b]
+    if not any('KEYBINDINGS' in line for line in c_lines):
+        diffs.append((-1, 'KEYBINDINGS popup present', 'popup missing'))
+    return diffs
 
 
 def test_help_popup_matches():
@@ -431,6 +545,13 @@ def main():
     except AssertionError as e:
         print(f"  C fx80 80-core grid: FAIL\n    {e}\n")
         failures += 1
+    for test in (test_comparator_guards, test_invalid_interval_rejected):
+        try:
+            test()
+            print(f"  {test.__name__}: ok\n")
+        except AssertionError as e:
+            print(f"  {test.__name__}: FAIL\n    {e}\n")
+            failures += 1
     for cols, rows in SIZES:
         diffs = compare(cols, rows)
         status = "identical" if not diffs else f"FAIL ({len(diffs)} rows)"

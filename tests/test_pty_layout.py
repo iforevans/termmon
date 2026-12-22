@@ -141,16 +141,22 @@ def check_screen(screen, cols, rows, label):
         if not stripped:
             continue
         lead = len(line) - len(line.lstrip())
-        if line.lstrip()[:1] in BOX_CHARS:
-            box_rows.append((y, lead, len(stripped) - 1, stripped))
+        first = line.lstrip()[:1]
+        if first in BOX_CHARS:
+            box_rows.append((y, lead, len(stripped) - 1, stripped, first))
 
     # All box rows must share identical left/right columns and be closed.
-    edges = {(l, r) for (_, l, r, _) in box_rows}
+    edges = {(l, r) for (_, l, r, _, _) in box_rows}
     if len(edges) > 1:
         problems.append(f"{label}: box edges inconsistent {sorted(edges)}")
-    for (y, lead, last, stripped) in box_rows:
-        if stripped[-1] not in BOX_CHARS:
-            problems.append(f"{label}: row {y} unterminated box: |{stripped}|")
+    for (y, lead, last, stripped, first) in box_rows:
+        expected = {'┌': '┐', '└': '┘', '│': '│'}.get(first)
+        if expected is None:
+            problems.append(f"{label}: row {y} has invalid box start {first!r}")
+        elif not stripped.endswith(expected):
+            problems.append(
+                f"{label}: row {y} unterminated box (want {expected!r}): |{stripped}|"
+            )
         if last >= cols:
             problems.append(f"{label}: row {y} border at col {last} >= {cols}")
 
@@ -164,17 +170,25 @@ def render(cols, rows, resize_from=None, show=False, no_signal=False):
     """Run termmon at (cols, rows), optionally after a live resize."""
     if resize_from:
         pid, fd = spawn(*resize_from, block_winch=no_signal)
-        drain(fd, 1.5)                 # let it draw at the original size
+        initial = drain(fd, 1.5)       # let it draw at the original size
+        # Keep the original screen and stream: post-resize output is mostly
+        # incremental, and discarding the old frame hides stale cells.
+        screen = pyte.Screen(resize_from[0], resize_from[1])
+        stream = pyte.Stream(screen)
+        stream.feed(initial.decode('utf-8', errors='replace'))
         set_size(fd, cols, rows)       # SIGWINCH -> app must re-layout
         if not no_signal:
             os.kill(pid, signal.SIGWINCH)
         data = drain(fd, 2.0)
+        screen.resize(rows, cols)
         label = f"{resize_from[0]}x{resize_from[1]}->{cols}x{rows}"
         if no_signal:
             label += " (no SIGWINCH)"
     else:
         pid, fd = spawn(cols, rows)
         data = drain(fd, 2.0)
+        screen = pyte.Screen(cols, rows)
+        stream = pyte.Stream(screen)
         label = f"{cols}x{rows}"
 
     try:
@@ -184,10 +198,7 @@ def render(cols, rows, resize_from=None, show=False, no_signal=False):
         pass
     os.close(fd)
 
-    screen = pyte.Screen(cols, rows)
-    stream = pyte.Stream(screen)
     stream.feed(data.decode('utf-8', errors='replace'))
-
     problems = check_screen(screen, cols, rows, label)
     if show:
         print(f"--- {label} ---")

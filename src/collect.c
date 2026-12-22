@@ -4,6 +4,8 @@
 
 #include "termmon.h"
 
+#include <math.h>
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -50,6 +52,27 @@ void set_refresh_interval(double seconds)
     pthread_mutex_unlock(&g_refresh_lock);
 }
 
+/* Compute a counter-delta percentage without allowing counter resets or
+ * inconsistent idle deltas to wrap unsigned arithmetic. */
+static double cpu_delta_percent(unsigned long long previous_total,
+                                unsigned long long previous_idle,
+                                unsigned long long total,
+                                unsigned long long idle, int have)
+{
+    if (!have || total < previous_total || idle < previous_idle)
+        return 0.0;
+    unsigned long long dt = total - previous_total;
+    unsigned long long di = idle - previous_idle;
+    if (dt == 0 || di > dt)
+        return 0.0;
+    double pct = 100.0 * (double)(dt - di) / (double)dt;
+    if (pct < 0.0)
+        return 0.0;
+    if (pct > 100.0)
+        return 100.0;
+    return pct;
+}
+
 #if !defined(__APPLE__)
 
 static char *trim(char *s)
@@ -92,7 +115,7 @@ static int parse_num(const char *s, double *out)
     double v = strtod(s, &end);
     while (*end == ' ' || *end == '\t')
         end++;
-    if (end == s || *end != 0)
+    if (end == s || *end != 0 || !isfinite(v))
         return 0;
     *out = v;
     return 1;
@@ -105,6 +128,22 @@ typedef struct {
     unsigned long long idle;
     int have;
 } CpuPrev;
+
+/* /proc/stat fields 8 and 9 (guest and guest_nice) are already included in
+ * user and nice, so only fields 0–7 contribute to the total. */
+static int cpu_stat_totals(const unsigned long long *v, int nv,
+                           unsigned long long *total,
+                           unsigned long long *idle)
+{
+    if (nv < 4)
+        return 0;
+    *idle = v[3] + (nv > 4 ? v[4] : 0);
+    int fields = nv < 8 ? nv : 8;
+    *total = 0;
+    for (int i = 0; i < fields; i++)
+        *total += v[i];
+    return 1;
+}
 
 static CpuPrev g_cpu_prev[MAX_CORES + 1];
 
@@ -144,24 +183,14 @@ static void cpu_pct_fill(SysData *s)
         if (nv < 4)
             continue;
 
-        unsigned long long idle = v[3] + (nv > 4 ? v[4] : 0);
-        unsigned long long total = 0;
-        for (int i = 0; i < nv; i++)
-            total += v[i];
+        unsigned long long total;
+        unsigned long long idle;
+        if (!cpu_stat_totals(v, nv, &total, &idle))
+            continue;
 
-        double pct = 0.0;
         CpuPrev *pr = &g_cpu_prev[id];
-        if (pr->have && total >= pr->total) {
-            unsigned long long dt = total - pr->total;
-            unsigned long long di = idle - pr->idle;
-            if (dt > 0) {
-                pct = 100.0 * (double)(dt - di) / (double)dt;
-                if (pct < 0.0)
-                    pct = 0.0;
-                if (pct > 100.0)
-                    pct = 100.0;
-            }
-        }
+        double pct = cpu_delta_percent(pr->total, pr->idle, total, idle,
+                                       pr->have);
         pr->total = total;
         pr->idle = idle;
         pr->have = 1;
@@ -677,19 +706,9 @@ static void mac_cpu_pct_fill(SysData *s)
         for (int j = 0; j < CPU_STATE_MAX; j++)
             total += ticks[j];
 
-        double pct = 0.0;
         MacCpuPrev *pr = &g_mac_cpu_prev[i];
-        if (pr->have && total >= pr->total) {
-            unsigned long long dt = total - pr->total;
-            unsigned long long di = idle - pr->idle;
-            if (dt > 0) {
-                pct = 100.0 * (double)(dt - di) / (double)dt;
-                if (pct < 0.0)
-                    pct = 0.0;
-                if (pct > 100.0)
-                    pct = 100.0;
-            }
-        }
+        double pct = cpu_delta_percent(pr->total, pr->idle, total, idle,
+                                       pr->have);
         pr->total = total;
         pr->idle = idle;
         pr->have = 1;
@@ -1241,12 +1260,17 @@ static void parse_gpu_stats(char *text, Gpu *gpus, int *count)
         size_t nf = split_trim(line, f, 64);
         if (nf < 8)
             continue;
-        double nums[6];
+        double nums[6] = { 0 };
         int ok = 1;
         for (int i = 0; i < 6; i++) {
             if (!parse_num(f[nf - 6 + i], &nums[i])) {
-                ok = 0;
-                break;
+                /* Memory and utilisation are required for a useful row.
+                 * Temperature/power may be unsupported on some GPUs; retain
+                 * the row and let the renderer omit those zero-valued fields. */
+                if (i < 4)
+                    ok = 0;
+                else
+                    nums[i] = 0;
             }
         }
         if (!ok)

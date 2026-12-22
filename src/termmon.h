@@ -6,7 +6,7 @@
 #include <stdatomic.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.33.1"
+#define TERMMON_VERSION "1.33.2"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5

@@ -234,12 +234,14 @@ def check_box_integrity(lines, width):
         first = line.lstrip()[:1]
         if first not in BOX_CHARS:
             continue
-        # Row must terminate with a box char
+        # Validate the actual border pair, not merely any box character.
         last_col = len(stripped) - 1
-        if stripped[last_col] not in BOX_CHARS:
+        expected = {'┌': '┐', '└': '┘', '│': '│'}.get(first)
+        if expected is None:
+            problems.append(f"row {y}: invalid box row start {first!r}")
+        elif not stripped.endswith(expected):
             problems.append(
-                f"row {y}: box row does not end with a border char "
-                f"(ends with {stripped[last_col]!r}): |{stripped}|"
+                f"row {y}: box row does not end with {expected!r}: |{stripped}|"
             )
         widths.setdefault((lead, last_col), []).append(y)
         if last_col >= width:
@@ -269,7 +271,11 @@ def run_size(mod, width, height, gpu_data, scroll=0, sysdata=None):
         problems.append(f"Y-OVERFLOW row {y} (height {height}) text {t[:30]!r}")
 
     if width >= 24 and height >= 6:
-        problems += check_box_integrity(mock.lines(), width)
+        lines = mock.lines()
+        problems += check_box_integrity(lines, width)
+        if width >= 28 and height >= 20 and not any(
+                line.lstrip()[:1] in BOX_CHARS for line in lines):
+            problems.append("no box rows rendered at a dashboard size")
     return mock, problems
 
 
@@ -345,6 +351,8 @@ def main():
         for y, line in enumerate(mock.lines()):
             if line.strip():
                 print(f"{y:2d}|{line}|")
+        if problems:
+            failures += len(problems)
 
     print("\n" + "=" * 72)
     print("ALL TESTS PASSED" if failures == 0 else f"{failures} FAILURES")

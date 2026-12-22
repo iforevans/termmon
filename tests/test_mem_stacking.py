@@ -138,17 +138,58 @@ def main():
         'swap_total_mb': 4400.0, 'swap_used_mb': 2750.0, 'swap_percent': 62.5,
     }
     app = T()
-    for width, label in ((118, 'wide'), (58, 'narrow')):
-        scr = responsive.MockStdscr(34, width)
+
+    class AttrMockStdscr(responsive.MockStdscr):
+        """MockStdscr plus the attributes needed to verify segment order."""
+
+        def __init__(self, h, w):
+            super().__init__(h, w)
+            self.attrs = {}
+
+        def _write(self, y, x, text, attr):
+            super()._write(y, x, text, attr)
+            for i, _ in enumerate(text):
+                col = x + i
+                if 0 <= y < self._h and 0 <= col < self._w:
+                    self.attrs[(y, col)] = attr
+
+        def erase(self):
+            super().erase()
+            self.attrs.clear()
+
+        def clear(self):
+            super().clear()
+            self.attrs.clear()
+
+    # For these fixed inputs, the layout chooses 20 and 6 bar cells.  The
+    # expected widths are the independent largest-remainder result for
+    # Used=17.8, Cache=90.2, Free=20.0: [3, 14, 3] and [1, 4, 1].
+    for width, label, bar_w, expected_widths in (
+            (118, 'wide', 20, [3, 14, 3]),
+            (58, 'narrow', 6, [1, 4, 1])):
+        scr = AttrMockStdscr(34, width)
         app._box_width = width - 2
         app._draw_memory_section(scr, 2, 1, 34, {'system_data': sysdata}, width - 2)
         lines = scr.lines()
-        mem_line = next((l for l in lines if 'Mem:' in l), "")
-        blocks = mem_line[mem_line.find('Mem:') + 4:mem_line.find('Used')
-                          if 'Used' in mem_line else None]
-        filled = blocks.count('█') if blocks else 0
-        check(f"{label}: bar fully segmented (no gap)", filled >= 5
-              and '░' not in blocks.replace(mem_line[-1], ''), f"blocks={filled}")
+        mem_y, mem_line = next((y, l) for y, l in enumerate(lines) if 'Mem:' in l)
+        bar_start = mem_line.index('Mem:') + len('Mem: ')
+        expected_bar = '█' * bar_w
+        actual_bar = mem_line[bar_start:bar_start + bar_w]
+        check(f"{label}: exact stacked bar width and no gap",
+              actual_bar == expected_bar and
+              mem_line[bar_start + bar_w:bar_start + bar_w + 1] != '█',
+              f"bar={actual_bar!r}")
+        colors = (termmon.COLOR_MEMORY, termmon.COLOR_MEM_CACHE,
+                  termmon.COLOR_MEM_FREE)
+        expected_attrs = []
+        for color, segment_w in zip(colors, expected_widths):
+            expected_attrs += [responsive.FakeCurses.color_pair(color) |
+                               responsive.FakeCurses.A_BOLD] * segment_w
+        actual_attrs = [scr.attrs.get((mem_y, bar_start + i))
+                        for i in range(bar_w)]
+        check(f"{label}: Used/Cache/Free segment widths and colors",
+              actual_attrs == expected_attrs,
+              f"attrs={actual_attrs!r}, expected={expected_attrs!r}")
         joined = "\n".join(lines)
         check(f"{label}: legend shows Used/Cache/Free", all(k in joined for k in ('Used', 'Cache', 'Free')))
         check(f"{label}: Total + Available on their own row", 'Total' in joined and 'Available' in joined)
