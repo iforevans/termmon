@@ -6,7 +6,7 @@
 #include <stdatomic.h>
 #include <time.h>
 
-#define TERMMON_VERSION "1.33.2"
+#define TERMMON_VERSION "1.33.3"
 
 #define BAR_WIDTH 20
 #define MIN_BAR_WIDTH 5
@@ -152,9 +152,10 @@ void collect_gpus(Gpu *gpus, int *n_gpus, GpuProc *procs, int *n_procs);
 int gpu_backend_nvidia(void);
 int gpu_backend_apple(void);
 
-/* pure layout helpers (layout.c) */
+/* Pure layout helpers. Width/length arguments and return values are terminal
+ * cells, not byte counts, unless documented otherwise. */
 int u8_len(const char *s);
-void u8_clip(char *dst, size_t cap, const char *src, int maxcp);
+void u8_clip(char *dst, size_t cap, const char *src, int max_cells);
 void u8_slice(char *dst, size_t cap, const char *src, int skip, int count);
 const char *u8_skip(const char *s, int n);
 void u8_fit(char *dst, size_t cap, const char *src, int n);
@@ -173,12 +174,16 @@ int cpu_core_columns(int content_width, int label_width, int pct_len,
                      int gap_width, int core_count, int avail_rows);
 int cpu_core_columns_bar_tier(int content_width, int label_width, int pct_len,
                               int gap_width, int core_count, int avail_rows);
+/* Returns the terminal-cell width rendered into dst. */
 int proc_command(char *dst, size_t cap, const GpuProc *p);
+/* Returns the terminal-cell width rendered into dst. */
 int gpu_process_fixed_prefix(char *dst, size_t cap, const GpuProc *p);
+/* ASCII-only header: byte count and terminal-cell count are equal. */
 int gpu_process_header(char *dst, size_t cap);
 int gpu_process_header_len(void);
 void fmt_interval(char *dst, size_t cap, double v);
 double next_refresh_interval(double cur);
+/* Maximum scroll offset, measured in terminal cells. */
 int max_process_scroll(int bw, const GpuProc *procs, int n_procs);
 
 void draw(App *app, WINDOW *scr);

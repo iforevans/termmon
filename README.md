@@ -355,6 +355,15 @@ The C golden harness feeds both renderers the same fixture (`TERMMON_FIXTURE=…
 
 ## Development Timeline
 
+### v1.33.3 (2026-12-22) — review follow-up: documentation and test hygiene
+- Documented that relevant layout and process-table helpers measure and return
+  terminal cells rather than bytes.
+- Updated stale UTF-8/span and process-scroll comments to describe the current
+  cell-aware behavior.
+- Removed a format-truncation warning from the collector bounds test under
+  sanitizer builds.
+- No runtime behavior or layout changes were intended.
+
 ### v1.33.2 (2026-12-22) — collector and terminal-layout correctness
 - Linux CPU accounting no longer counts guest time twice and handles counter
   resets or inconsistent idle deltas without wrapping percentages.

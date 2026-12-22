@@ -269,7 +269,9 @@ static void test_process_table(void)
     CHECK(strcmp(prefix, "54321   iforevan 0   C       --   39506M  12.0% "
                          "   7768M ") == 0);
 
-    /* scroll clamp: view = bw-4, cmd area = view-57 clamped to >= 1 */
+    /* Scroll clamp follows the rendered prefix: the 57-cell prefix leaves the
+     * remaining view width for the command, but cannot enter a negative or
+     * zero-width command area. */
     snprintf(p.cmdline, sizeof p.cmdline,
              "llama-server --this-command-is-long-enough-to-need-scrolling-"
              "padding-abcdef-0123456789-abcdefghijklmnop");

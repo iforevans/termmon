@@ -13,7 +13,8 @@
 #define GPU_TWO_COL_MIN 84
 #define GPU_MINI_BAR 10 /* blocks in the compact per-GPU inline bars */
 
-/* Terminal cells in [a, b) (b must be inside a). */
+/* Terminal cells in [a, b) (b must be inside or equal to a). Current callers
+ * supply BUF-bounded rows; larger spans are clipped to the local buffer. */
 static int u8_span(const char *a, const char *b)
 {
     if (b <= a)

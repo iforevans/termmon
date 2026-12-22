@@ -57,8 +57,8 @@ static size_t utf8_decode(const unsigned char *s, size_t remaining,
 }
 
 /* wcwidth() is locale-dependent: in the C locale it rejects every non-ASCII
- * codepoint. Keep the common Unicode ranges deterministic so numeric locale
- * handling never changes terminal geometry. */
+ * codepoint. Use common Unicode ranges as a deterministic, approximate
+ * fallback where wcwidth() lacks usable locale data. */
 static int unicode_cell_width(unsigned long cp)
 {
     if ((cp >= 0x0300 && cp <= 0x036F) ||

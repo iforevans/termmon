@@ -58,7 +58,7 @@ static void test_gpu_parser_bounds(void)
     parse_gpu_stats(text, storage, &count);
     CHECK(count == MAX_GPUS);
     for (int i = 0; i < MAX_GPUS; i++) {
-        char expected_idx[8];
+        char expected_idx[16];
         snprintf(expected_idx, sizeof expected_idx, "%d", i);
         CHECK(strcmp(storage[i].idx, expected_idx) == 0);
     }
